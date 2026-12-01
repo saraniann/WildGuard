@@ -30,3 +30,5 @@ local.properties
 # OS
 .DS_Store
 Thumbs.db
+
+android-app/.kotlin/
