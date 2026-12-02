@@ -31,7 +31,8 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         private const val INPUT_SIZE = 640
         private const val NUM_CLASSES = 5
         private const val NUM_CANDIDATES = 8400
-        private const val CONFIDENCE_THRESHOLD = 0.25f
+        private const val CONFIDENCE_THRESHOLD = 0.40f
+        private const val SPECIFIC_CLASS_THRESHOLD = 0.70f
         private const val IOU_THRESHOLD = 0.45f
 
         private val CLASS_NAMES = listOf(
@@ -313,8 +314,15 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
         Log.i(TAG, "Candidates before NMS: ${detections.size}")
 
-        // Remove overlapping detections
-        val results = applyNms(detections)
+        // Suppress overlaps before changing the displayed labels.
+        // Keep original classId for compatibility with existing callers.
+        val results = applyNms(detections).map { detection ->
+            if (detection.confidence >= SPECIFIC_CLASS_THRESHOLD) {
+                detection
+            } else {
+                detection.copy(label = "Unidentified object")
+            }
+        }
 
         Log.i(TAG, "Final detections: ${results.size}")
 
