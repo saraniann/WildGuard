@@ -10,32 +10,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.wildguard.app.ui.components.WgCard
 
-@Composable
-fun LiveDetectionScreen() {
-    PlaceholderScreen(
-        title = "Live Detection",
-        description = "Monitor the road using the rear camera",
-        message = "Camera integration pending"
-    )
-}
 
-@Composable
-fun VideoAnalysisScreen() {
-    PlaceholderScreen(
-        title = "Video Analysis",
-        description = "Analyze recorded road footage",
-        message = "Video processing pending"
-    )
-}
-
-@Composable
-fun HistoryScreen() {
-    PlaceholderScreen(
-        title = "Detection History",
-        description = "Review previously confirmed alerts",
-        message = "History module pending"
-    )
-}
 
 @Composable
 fun SettingsScreen(
