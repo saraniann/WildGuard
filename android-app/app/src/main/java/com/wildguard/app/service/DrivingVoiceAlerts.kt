@@ -26,8 +26,10 @@ class DrivingVoiceAlerts(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val audio = appContext.getSystemService(AudioManager::class.java)
     private val preferences = appContext.getSharedPreferences("wildguard_voice", Context.MODE_PRIVATE)
-    private val attributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+    private val attributes: AudioAttributes
+        get() = AudioAttributes.Builder()
+        .setUsage(if (preferences.getBoolean("media_route", true))
+            AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
     private val gate = VoiceAlertGate()
@@ -49,12 +51,48 @@ class DrivingVoiceAlerts(context: Context) {
     var enabled: Boolean = preferences.getBoolean("enabled", true)
         private set
 
+    var onDiagnostic: ((String) -> Unit)? = null
+        set(value) {
+            field = value
+            value?.invoke(diagnostic)
+        }
+    private var diagnostic = "Checking speech engine…"
+    private fun report(message: String) {
+        diagnostic = message
+        onDiagnostic?.invoke(message)
+    }
+
+    private val settingsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == "enabled" && !closed) {
+            enabled = prefs.getBoolean("enabled", true)
+            pending = null
+            if (!enabled) stopSpeech() else gate.reset()
+        }
+    }
+
+    fun testSpeech() {
+        when {
+            closed -> report("Speech controller closed.")
+            !enabled -> report("Voice alerts are muted.")
+            failed -> report(diagnostic)
+            !ready -> report("Still initialising. Retry in a moment.")
+            current != null -> report("A sample is already playing.")
+            else -> {
+                gate.reset()
+                play(VoiceAlert("Deer", com.wildguard.app.ai.HazardLevel.OBSERVATION,
+                    0, "Test only. Deer detected."))
+            }
+        }
+    }
+
     init {
+        preferences.registerOnSharedPreferenceChangeListener(settingsListener)
         // Deferring even an immediate initialization callback ensures tts is assigned first.
         try {
             tts = TextToSpeech(appContext) { status -> main.post { onInitialized(status) } }
         } catch (e: Exception) {
             failed = true
+            report("Speech engine unavailable. Check Android speech settings.")
             Log.w(TAG, "Speech engine unavailable", e)
         }
     }
@@ -65,6 +103,7 @@ class DrivingVoiceAlerts(context: Context) {
         if (status != TextToSpeech.SUCCESS) {
             failed = true
             pending = null
+            report("Speech engine failed to initialise.")
             Log.w(TAG, "Speech initialization failed")
             return
         }
@@ -78,7 +117,8 @@ class DrivingVoiceAlerts(context: Context) {
             if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) {
                 failed = true
                 pending = null
-                Log.w(TAG, "No installed offline English speech voice; notifications remain active")
+                report("No usable offline English voice. Install English speech data in Android settings.")
+            Log.w(TAG, "No installed offline English speech voice; notifications remain active")
                 return
             }
             engine.setAudioAttributes(attributes)
@@ -86,20 +126,33 @@ class DrivingVoiceAlerts(context: Context) {
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
                 override fun onDone(utteranceId: String?) {
-                    main.post { finish(utteranceId) }
+                    main.post {
+                        if (currentId != null && currentId == utteranceId) report("Speech engine finished. Did you hear the sample?")
+                        finish(utteranceId)
+                    }
                 }
                 @Deprecated("Legacy callback")
                 override fun onError(utteranceId: String?) {
-                    main.post { finish(utteranceId) }
+                    main.post {
+                        if (currentId != null && currentId == utteranceId) report("Speech engine reported an error.")
+                        finish(utteranceId)
+                    }
                 }
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    main.post { finish(utteranceId) }
+                    main.post {
+                        if (currentId != null && currentId == utteranceId) report("Speech engine error: $errorCode")
+                        finish(utteranceId)
+                    }
                 }
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                    main.post { finish(utteranceId) }
+                    main.post {
+                        if (currentId != null && currentId == utteranceId) report("Playback stopped.")
+                        finish(utteranceId)
+                    }
                 }
             })
             ready = true
+            report("Offline voice ready. Check your media volume.")
             val deferred = pending
             pending = null
             if (deferred != null && enabled && SystemClock.elapsedRealtime() - deferred.second <= 3000L) {
@@ -109,6 +162,7 @@ class DrivingVoiceAlerts(context: Context) {
             failed = true
             ready = false
             pending = null
+            report("Speech configuration failed.")
             Log.w(TAG, "Speech configuration failed", e)
         }
     }
@@ -149,7 +203,13 @@ class DrivingVoiceAlerts(context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (!gate.canSpeak(candidate.level, now, current?.level)) return
         if (current != null) stopSpeech()
+        val configured = runCatching { engine.setAudioAttributes(attributes) }.getOrNull()
+        if (configured != TextToSpeech.SUCCESS) {
+            report("Speech output unavailable. Switch audio mode and retry.")
+            return
+        }
         if (!requestFocus()) {
+            report("Audio focus unavailable. Stop other playback and retry.")
             Log.d(TAG, "Audio focus unavailable; retaining visual alert only")
             return
         }
@@ -157,18 +217,22 @@ class DrivingVoiceAlerts(context: Context) {
         current = candidate
         currentId = id
         try {
-            val result = engine.speak(candidate.message, TextToSpeech.QUEUE_FLUSH, null, id)
+            val result = engine.speak(candidate.message, TextToSpeech.QUEUE_FLUSH,
+                android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) }, id)
             if (result != TextToSpeech.SUCCESS) {
+                report("Speech engine rejected the sample.")
                 finish(id)
                 return
             }
+            report("Playback requested…")
             gate.markSpoken(candidate.level, now)
             // Bound the lifetime even if a TTS engine never sends its completion callback.
-            timeout = Runnable { if (currentId == id) stopSpeech() }.also {
+            timeout = Runnable { if (currentId == id) { report("Speech timed out."); stopSpeech() } }.also {
                 main.postDelayed(it, 8000L)
             }
             Log.d(TAG, "Voice alert: ${candidate.level} ${candidate.label}")
         } catch (e: Exception) {
+            report("Speech playback failed.")
             Log.w(TAG, "Unable to speak alert", e)
             stopSpeech()
         }
@@ -256,6 +320,7 @@ class DrivingVoiceAlerts(context: Context) {
     fun close() {
         if (closed) return
         closed = true
+        preferences.unregisterOnSharedPreferenceChangeListener(settingsListener)
         pending = null
         stopSpeech()
         try {

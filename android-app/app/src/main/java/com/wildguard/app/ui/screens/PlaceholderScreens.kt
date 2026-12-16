@@ -17,67 +17,7 @@ fun SettingsScreen(
     darkTheme: Boolean,
     onThemeChange: (Boolean) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium
-        )
-
-        Text(
-            text = "Application preferences",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        WgCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "Dark mode",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
-                    Text(
-                        text = "Use the dark Canopy theme",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Switch(
-                    checked = darkTheme,
-                    onCheckedChange = onThemeChange
-                )
-            }
-        }
-
-        WgCard {
-            Text(
-                text = "About WildGuard",
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            Text("Version 1.0 Prototype")
-            Text("CAT304 - Group 39")
-
-            HorizontalDivider()
-
-            Text(
-                text = "WildGuard is a supplementary driver-awareness prototype.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+    SettingsHub(darkTheme, onThemeChange)
 }
 
 @Composable

@@ -142,6 +142,14 @@ object DetectionHistoryStore {
     }
 
     @Synchronized
+    fun removeOne(context: Context, recordId: Long): Boolean {
+        val entries = load(context)
+        if (entries.count { it.id == recordId } != 1) return false
+        save(context, entries.filterNot { it.id == recordId })
+        return true
+    }
+
+    @Synchronized
     fun clear(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY_ENTRIES).apply()

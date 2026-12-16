@@ -79,11 +79,19 @@ class WildGuardCameraService : LifecycleService() {
     @Volatile
     private var running = false
 
+    private val voicePreferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "enabled" && running) android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (running) refreshMonitoringNotification()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
 
         createNotificationChannels()
         voiceAlerts = DrivingVoiceAlerts(applicationContext)
+        getSharedPreferences("wildguard_voice", MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(voicePreferenceListener)
         locationProvider = EncounterLocationProvider(applicationContext)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
@@ -533,6 +541,8 @@ class WildGuardCameraService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("wildguard_voice", MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(voicePreferenceListener)
 
         running = false
         locationProvider?.stop()
