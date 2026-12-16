@@ -377,7 +377,8 @@ fun HomeScreen(
             "Monkey",
             "Tapir",
             "Dog",
-            "Person"
+            "Person",
+            "Deer"
         )
 
         Row(

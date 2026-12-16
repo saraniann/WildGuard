@@ -68,6 +68,64 @@ fun LiveDetectionScreen() {
         mutableStateOf("")
     }
 
+    // Ask separately for optional location logging each time Driving Mode starts.
+    var showLocationChoice by remember { mutableStateOf(false) }
+
+    val beginDriving: (Boolean) -> Unit = { includeLocation ->
+        try {
+            startDrivingService(context, includeLocation)
+            isMonitoring = true
+            permissionMessage = ""
+        } catch (e: Exception) {
+            isMonitoring = false
+            permissionMessage = "Unable to start Driving Mode."
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        // Location is optional; camera monitoring continues if the driver declines.
+        beginDriving(granted)
+    }
+
+    if (showLocationChoice) {
+        AlertDialog(
+            onDismissRequest = { showLocationChoice = false },
+            title = { Text("Log encounter locations?") },
+            text = {
+                Text("Optionally save the phone's location when an animal is detected. History stays on this device. No route is saved. You can use Driving Mode without location.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLocationChoice = false
+                    val granted =
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED
+                    if (granted) beginDriving(true)
+                    else locationPermissionLauncher.launch(arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    ))
+                }) { Text("Start with location") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showLocationChoice = false
+                    beginDriving(false)
+                }) { Text("Start without location") }
+            }
+        )
+    }
+
     val permissionLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
@@ -81,10 +139,7 @@ fun LiveDetectionScreen() {
 
             if (cameraGranted) {
 
-                startDrivingService(context)
-
-                isMonitoring = true
-                permissionMessage = ""
+                showLocationChoice = true
 
             } else {
 
@@ -217,13 +272,14 @@ fun LiveDetectionScreen() {
     }
 }
 
-private fun startDrivingService(context: Context) {
+private fun startDrivingService(context: Context, includeLocation: Boolean) {
 
     val intent = Intent(
         context,
         WildGuardCameraService::class.java
     ).apply {
         action = WildGuardCameraService.ACTION_START
+        putExtra(WildGuardCameraService.EXTRA_LOG_LOCATION, includeLocation)
     }
 
     ContextCompat.startForegroundService(

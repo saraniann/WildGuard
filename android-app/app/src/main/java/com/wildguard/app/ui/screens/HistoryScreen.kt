@@ -66,7 +66,8 @@ fun HistoryScreen() {
         "Cow",
         "Monkey",
         "Tapir",
-        "Dog"
+        "Dog",
+        "Deer"
     )
 
     val filteredHistory = remember(history, selectedFilter) {
@@ -373,6 +374,13 @@ private fun HistoryCard(
                 )
             }
 
+            if (entry.hazardLevel != null && entry.hazardScore != null) {
+                Text(
+                    text = "Visual attention: ${entry.hazardLevel} (${entry.hazardScore}/100)",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            EncounterLocationDetails(entry)
             HorizontalDivider()
 
             Row(
