@@ -1,4 +1,3 @@
-
 package com.wildguard.app.ui.theme
 
 import androidx.compose.material3.Typography
@@ -26,8 +25,8 @@ val Typography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp
+        fontSize = 24.sp,
+        lineHeight = 31.sp
     ),
 
     headlineSmall = TextStyle(
@@ -95,6 +94,6 @@ val Typography = Typography(
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp
+        fontSize = 12.sp
     )
 )

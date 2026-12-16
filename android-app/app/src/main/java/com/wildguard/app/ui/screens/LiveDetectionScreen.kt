@@ -1,4 +1,3 @@
-
 package com.wildguard.app.ui.screens
 
 import android.Manifest
@@ -46,24 +45,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
-private enum class DetectionMode {
-    SCAN,
-    DRIVING
-}
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import kotlin.math.roundToInt
 
 @Composable
-fun LiveDetectionScreen() {
-
+internal fun DrivePanel() {
     val context = LocalContext.current
-
-    var selectedMode by remember {
-        mutableStateOf(DetectionMode.SCAN)
-    }
-
-    var isMonitoring by remember {
-        mutableStateOf(false)
-    }
-
     var permissionMessage by remember {
         mutableStateOf("")
     }
@@ -74,10 +63,8 @@ fun LiveDetectionScreen() {
     val beginDriving: (Boolean) -> Unit = { includeLocation ->
         try {
             startDrivingService(context, includeLocation)
-            isMonitoring = true
             permissionMessage = ""
         } catch (e: Exception) {
-            isMonitoring = false
             permissionMessage = "Unable to start Driving Mode."
         }
     }
@@ -165,110 +152,146 @@ fun LiveDetectionScreen() {
         )
     }
 
-    fun stopDriving() {
-
-        stopDrivingService(context)
-        isMonitoring = false
-        permissionMessage = "Driving Mode stopped."
+    val prefs = remember(context) { context.getSharedPreferences("wildguard_voice", Context.MODE_PRIVATE) }
+    val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager }
+    val scheme = MaterialTheme.colorScheme
+    val now = driveTick()
+    val active = WildGuardCameraService.sessionOpen
+    val age = now - WildGuardCameraService.frameTime
+    val status = when {
+        !active -> "Monitoring off"
+        WildGuardCameraService.frameError -> "Frame analysis failed"
+        age > 10000L -> "Waiting for camera frames"
+        WildGuardCameraService.firstFrame -> "Monitoring active"
+        else -> "Starting camera…"
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-
-        Text(
-            text = "Live Detection",
-            style = MaterialTheme.typography.headlineMedium
-        )
-
-        Text(
-            text = "Choose how you want to monitor wildlife.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        // Mode selection
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-
-            Button(
-                modifier = Modifier.weight(1f),
-                onClick = {
-
-                    if (isMonitoring) {
-                        stopDriving()
-                    }
-
-                    selectedMode = DetectionMode.SCAN
-                    permissionMessage = ""
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor =
-                        if (selectedMode == DetectionMode.SCAN)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor =
-                        if (selectedMode == DetectionMode.SCAN)
-                            MaterialTheme.colorScheme.onPrimary
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            ) {
-                Text("Scan Mode")
+    val voice = when {
+        !prefs.getBoolean("enabled", true) -> "Muted"
+        audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0 -> "Volume off"
+        else -> "Enabled"
+    }
+    val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    val notifications = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    val gps = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+    val location = when {
+        !active -> "Optional"
+        !WildGuardCameraService.loggingLocation -> "Off"
+        !androidx.core.location.LocationManagerCompat.isLocationEnabled(gps) -> "Device off"
+        else -> "Enabled"
+    }
+    Surface(shape = RoundedCornerShape(24.dp), color = scheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Box(Modifier.fillMaxWidth().heightIn(min = 120.dp).background(Color(0xFF0C302B))) {
+                RoadScene(Modifier.matchParentSize())
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Driving mode", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                    Text(status, color = Color(0xFFAAF1D8), style = MaterialTheme.typography.titleSmall)
+                }
             }
-
-            Button(
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    selectedMode = DetectionMode.DRIVING
-                    permissionMessage = ""
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor =
-                        if (selectedMode == DetectionMode.DRIVING)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor =
-                        if (selectedMode == DetectionMode.DRIVING)
-                            MaterialTheme.colorScheme.onPrimary
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            ) {
-                Text("Driving Mode")
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row {
+                    Readout("Camera access", if (camera) "Allowed" else "Required", Modifier.weight(1f))
+                    Readout("Notifications", if (notifications) "Allowed" else "Disabled", Modifier.weight(1f))
+                }
+                Row {
+                    Readout("Voice alerts", voice, Modifier.weight(1f))
+                    Readout("Location logging", location, Modifier.weight(1f))
+                }
+                if (permissionMessage.isNotBlank() && !active) Text(permissionMessage, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = {
+                    if (active) {
+                        try { stopDrivingService(context) }
+                        catch (_: Exception) { android.widget.Toast.makeText(context, "Could not stop monitoring", android.widget.Toast.LENGTH_SHORT).show() }
+                    } else requestDrivingPermissions()
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    colors = if (active) ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError)
+                        else ButtonDefaults.buttonColors()) {
+                    Text(if (active) "Stop monitoring" else "Start driving mode")
+                }
+                Text(if (active) "Monitoring continues outside this screen. Stop it here or from the notification."
+                    else "Mount your phone facing the road. Check sound in Settings before driving.",
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
         }
+    }
+}
 
-        HorizontalDivider()
+@Composable
+private fun Readout(title: String, value: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleSmall)
+    }
+}
 
-        when (selectedMode) {
-
-            DetectionMode.SCAN -> {
-                ScanModeContent(
-                    modifier = Modifier.weight(1f)
-                )
+@Composable
+private fun RoadScene(modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        fun ridge(tint: Long, vararg points: Pair<Float, Float>) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f,h)
+                points.forEach { (x,y) -> lineTo(w*x,h*y) }
+                lineTo(w,h)
+                close()
             }
-
-            DetectionMode.DRIVING -> {
-                DrivingModeContent(
-                    isMonitoring = isMonitoring,
-                    message = permissionMessage,
-                    onStart = {
-                        requestDrivingPermissions()
-                    },
-                    onStop = {
-                        stopDriving()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            drawPath(path, Color(tint))
         }
+        drawCircle(Color(0xFFEBCC8E), h*.115f, Offset(w*.84f,h*.29f))
+        ridge(0xFF286253,0f to .99f,.52f to .72f,.68f to .36f,.78f to .59f,.96f to .24f,1f to .29f)
+        ridge(0xFF16483F,0f to .86f,.34f to .75f,.72f to .85f,.89f to .5f,1f to .65f)
+        ridge(0xFF0A2521,0f to .78f,.46f to .96f,.77f to .7f,1f to .78f)
+        fun bend(x: Float, width: Float, color: Color) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(.76f*w,.7f*h)
+                cubicTo(.54f*w,.86f*h,.9f*w,.79f*h,x*w,h)
+                lineTo((x+width)*w,h)
+                cubicTo(.95f*w,.78f*h,.57f*w,.85f*h,.76f*w,.7f*h)
+                close()
+            }
+            drawPath(path,color)
+        }
+        bend(.57f,.29f,Color(0xFF688A7C))
+        bend(.697f,.016f,Color(0xFFFFEBC4))
+    }
+}
+
+@Composable
+private fun driveTick(): Long {
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            now = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+    return now
+}
+
+@Composable
+fun LiveDetectionScreen() {
+    val tick = driveTick()
+    val active = tick >= 0 && WildGuardCameraService.sessionOpen
+    var driving by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(active) }
+    LaunchedEffect(active) { if (active) driving = true }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(selected = !driving && !active, onClick = { driving = false },
+                enabled = !active, label = { Text("Camera scan") }, modifier = Modifier.weight(1f))
+            FilterChip(selected = driving || active, onClick = { driving = true },
+                label = { Text("Driving mode") }, modifier = Modifier.weight(1f))
+        }
+        if (driving || active) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                DrivePanel()
+                Spacer(Modifier.height(14.dp))
+                Text(if (active) "Stop monitoring before switching to camera scan."
+                    else "Driving mode uses the rear camera in the background. It can miss hazards.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        } else ScanModeContent(Modifier.weight(1f))
     }
 }
 
@@ -372,6 +395,7 @@ private fun ScanCameraContent(
     modifier: Modifier = Modifier
 ) {
 
+    var scanStatus by remember { mutableStateOf("Starting camera…") }
     var detections by remember {
         mutableStateOf<List<Detection>>(emptyList())
     }
@@ -465,15 +489,24 @@ private fun ScanCameraContent(
 
                     val results = detector.detect(currentBitmap)
 
+                    val width = currentBitmap.width
+                    val height = currentBitmap.height
                     mainHandler.post {
-
-                        detections = results
-                        frameWidth = currentBitmap.width
-                        frameHeight = currentBitmap.height
+                        if (!pausedFlag.get()) {
+                            detections = results
+                            frameWidth = width
+                            frameHeight = height
+                            scanStatus = if (results.isEmpty()) "No detections in this frame" else
+                                results.joinToString(" · ") { "${it.label} ${(it.confidence * 100).roundToInt()}%" }
+                        }
                     }
 
                 } catch (e: Exception) {
 
+                    mainHandler.post {
+                        detections = emptyList()
+                        scanStatus = "Could not analyse frame"
+                    }
                     android.util.Log.e(
                         "WildGuardScan",
                         "Detection failed",
@@ -494,9 +527,9 @@ private fun ScanCameraContent(
             cameraController.clearImageAnalysisAnalyzer()
             cameraController.unbind()
 
+            pausedFlag.set(true)
+            analyzerExecutor.execute { detector.close() }
             analyzerExecutor.shutdown()
-
-            detector.close()
         }
     }
 
@@ -505,21 +538,11 @@ private fun ScanCameraContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
 
-        Text(
-            text = "Scan Mode",
-            style = MaterialTheme.typography.titleLarge
-        )
-
-        Text(
-            text = "Point your rear camera towards the surroundings.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
                 .background(
                     Color.Black,
                     RoundedCornerShape(16.dp)
@@ -533,6 +556,7 @@ private fun ScanCameraContent(
 
                     PreviewView(viewContext).apply {
 
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                         controller = cameraController
 
                         scaleType =
@@ -591,155 +615,8 @@ private fun ScanCameraContent(
             )
         }
 
-        Card(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-
-                Text(
-                    "Detection Results",
-                    style = MaterialTheme.typography.titleMedium
-                )
-
-                Text(
-                    when {
-                        isPaused -> "Scanning paused"
-                        detections.isEmpty() -> "No wildlife detected"
-                        else -> "${detections.size} object(s) detected"
-                    },
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                detections.forEach { detection ->
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-
-                        Text(detection.label)
-
-                        Text(
-                            "${(detection.confidence * 100).toInt()}%"
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DrivingModeContent(
-    isMonitoring: Boolean,
-    message: String,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-
-        Text(
-            text = "Driving Mode",
-            style = MaterialTheme.typography.titleLarge
-        )
-
-        Text(
-            text = "Monitor wildlife while using navigation apps.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor =
-                    if (isMonitoring)
-                        MaterialTheme.colorScheme.primaryContainer
-                    else
-                        MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-
-                Text(
-                    if (isMonitoring)
-                        "MONITORING ACTIVE"
-                    else
-                        "MONITORING INACTIVE",
-                    style = MaterialTheme.typography.titleLarge
-                )
-
-                Text(
-                    if (isMonitoring)
-                        "WildGuard background monitoring has been started."
-                    else
-                        "Start monitoring before opening Waze or Google Maps."
-                )
-            }
-        }
-
-        Button(
-            onClick = onStart,
-            enabled = !isMonitoring,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Start Driving Mode")
-        }
-
-        OutlinedButton(
-            onClick = onStop,
-            enabled = isMonitoring,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Stop Driving Mode")
-        }
-
-        if (message.isNotEmpty()) {
-
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-
-        HorizontalDivider()
-
-        Text(
-            "How to use",
-            style = MaterialTheme.typography.titleMedium
-        )
-
-        Text("1. Start Driving Mode while WildGuard is open.")
-
-        Text("2. Allow camera and notification permissions.")
-
-        Text("3. Wait for the monitoring notification.")
-
-        Text("4. Switch to Waze or Google Maps.")
-
-        Text("5. Receive notifications when animals are detected.")
-
-        Text("6. Return to WildGuard and stop monitoring.")
-
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            text = "Android may interrupt camera access if another app takes control of the camera. Always check that monitoring remains active.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text(if (isPaused) "Scanning paused" else scanStatus, style = MaterialTheme.typography.titleSmall,
+            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -776,7 +653,7 @@ private fun DetectionOverlay(
             val bottom = offsetY + detection.bottom * scale
 
             drawRect(
-                color = Color(0xFF24E59B),
+                color = if (detection.label.startsWith("Unidentified")) Color(0xFFFFCA70) else Color(0xFF61E9BC),
                 topLeft = Offset(left, top),
                 size = Size(
                     right - left,
@@ -785,45 +662,24 @@ private fun DetectionOverlay(
                 style = Stroke(width = 3.dp.toPx())
             )
 
+            val pad = 5.dp.toPx()
+            val fontSize = 13.dp.toPx()
             drawIntoCanvas { canvas ->
-
-                val paint = AndroidPaint(
-                    AndroidPaint.ANTI_ALIAS_FLAG
-                ).apply {
-                    color = android.graphics.Color.WHITE
-                    textSize = 34f
+                val paint = AndroidPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.BLACK
+                    textSize = fontSize
                     typeface = Typeface.DEFAULT_BOLD
                 }
-
-                val label =
-                    "${detection.label} " +
-                            "${(detection.confidence * 100).toInt()}%"
-
-                val labelTop = (top - 12f).coerceAtLeast(34f)
-
-                val backgroundPaint = AndroidPaint(
-                    AndroidPaint.ANTI_ALIAS_FLAG
-                ).apply {
-                    color = android.graphics.Color.rgb(20, 160, 110)
-                    style = AndroidPaint.Style.FILL
+                val label = "${detection.label}  ${(detection.confidence * 100).roundToInt()}%"
+                val width = paint.measureText(label) + pad * 2
+                val height = paint.descent() - paint.ascent() + 2 * pad
+                val x = left.coerceIn(0f, (size.width - width).coerceAtLeast(0f))
+                val y = (top - height).coerceIn(0f, (size.height - height).coerceAtLeast(0f))
+                val fill = AndroidPaint(paint).apply {
+                    color = if (detection.label.startsWith("Unidentified")) 0xFFFFCA70.toInt() else 0xFF61E9BC.toInt()
                 }
-
-                val labelWidth = paint.measureText(label)
-
-                canvas.nativeCanvas.drawRect(
-                    left,
-                    labelTop - 36f,
-                    left + labelWidth + 16f,
-                    labelTop + 8f,
-                    backgroundPaint
-                )
-
-                canvas.nativeCanvas.drawText(
-                    label,
-                    left + 8f,
-                    labelTop,
-                    paint
-                )
+                canvas.nativeCanvas.drawRoundRect(x,y,x+width,y+height,pad,pad,fill)
+                canvas.nativeCanvas.drawText(label,x+pad,y+pad-paint.ascent(),paint)
             }
         }
     }

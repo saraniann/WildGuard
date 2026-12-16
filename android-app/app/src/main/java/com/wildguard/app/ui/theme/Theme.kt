@@ -1,4 +1,3 @@
-
 package com.wildguard.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,6 +19,9 @@ private val DarkColorScheme = darkColorScheme(
     surfaceVariant = DarkContainer,
     onSurfaceVariant = DarkMutedText,
     surfaceContainer = DarkContainer,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainerHigh = DarkContainer,
+    surfaceContainerHighest = DarkContainer,
     outline = DarkOutline,
     outlineVariant = DarkOutline,
     primaryContainer = DarkContainer,
@@ -43,6 +45,9 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = LightContainer,
     onSurfaceVariant = LightMutedText,
     surfaceContainer = LightContainer,
+    surfaceContainerLow = LightSurface,
+    surfaceContainerHigh = LightContainer,
+    surfaceContainerHighest = LightContainer,
     outline = LightOutline,
     outlineVariant = LightOutline,
     primaryContainer = LightContainer,
