@@ -16,7 +16,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        setContent {
+        setWildGuardContent {
 
             var darkTheme by rememberSaveable {
                 mutableStateOf(true)
@@ -51,5 +51,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+}
+
+// Batch 3: leave the existing app theme and navigation in the original content lambda.
+private fun androidx.activity.ComponentActivity.setWildGuardContent(
+    content: @androidx.compose.runtime.Composable () -> Unit
+) {
+    setContent {
+        com.wildguard.app.account.AccountHost(content)
     }
 }

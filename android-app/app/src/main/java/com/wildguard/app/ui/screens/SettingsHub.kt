@@ -107,6 +107,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
         Text(page, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         when (page) {
             "Settings" -> {
+                com.wildguard.app.account.AccountSettingsRow()
                 Group("Driving alerts") {
                     Option("Voice alerts", if (voice) "Spoken warnings enabled" else "Spoken warnings muted", voice) {
                         voicePrefs.edit().putBoolean("enabled", !voice).apply()
@@ -181,6 +182,10 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 }
             }
             "Privacy policy" -> {
+                Group("Optional account") {
+                    Option("Account information", "If you sign up, Supabase handles your email, password authentication and display name. An encrypted session token is saved on this device. Guest use needs no account.")
+                    Option("Shared device", "Detection history and optional locations are stored separately from your account. Anyone using this installation can see them, even after sign-out. Clear history before sharing a device.")
+                }
                 Group("Camera & media") {
                     Option("On-device detection", "WildGuard processes camera frames and selected media on this device. Driving Mode can use the rear camera while another app is visible. Stop Driving Mode to end monitoring.")
                     Option("History", "The app stores up to 100 recent records, which can include labels, scores, times and optional phone locations. The history records do not contain photos or video.")
@@ -188,7 +193,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 Group("Location & sharing") {
                     Option("Optional location", "During opted-in monitoring the app checks location updates and saves available fixes with encounters, not a route. A fix describes the phone, not the animal.")
                     Option("External apps", "Open in maps shares the selected coordinates with a maps app. Export saves a separate file at the destination you choose. Clearing history does not delete those copies.")
-                    Option("Your controls", "Review access in App permissions and remove records in Detection history. This prototype does not provide account sync.")
+                    Option("Your controls", "Review access in App permissions and remove records in Detection history. Encounter history is not synced to your account.")
                 }
             }
             "Terms of use" -> Group("Prototype use") {

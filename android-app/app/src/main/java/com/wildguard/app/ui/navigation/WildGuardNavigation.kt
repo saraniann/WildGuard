@@ -17,7 +17,7 @@ enum class WildGuardTab(
 ) {
     HOME("Home", "⌂"),
     LIVE("Live", "◎"),
-    VIDEO("Video", "▷"),
+    VIDEO("Media", "▷"),
     HISTORY("History", "↶"),
     SETTINGS("Settings", "⚙")
 }
