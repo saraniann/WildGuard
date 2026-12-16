@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -22,9 +23,13 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import com.wildguard.app.MainActivity
-import com.wildguard.app.ai.Detection
+import com.wildguard.app.ai.AnimalTracker
+import com.wildguard.app.ai.AssessedEncounter
+import com.wildguard.app.ai.HazardAssessment
+import com.wildguard.app.ai.HazardEngine
 import com.wildguard.app.ai.DetectionHistoryStore
 import com.wildguard.app.ai.WildGuardDetector
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,11 +45,15 @@ class WildGuardCameraService : LifecycleService() {
         const val ACTION_STOP =
             "com.wildguard.app.action.STOP_MONITORING"
 
+        const val EXTRA_LOG_LOCATION = "com.wildguard.app.extra.LOG_LOCATION"
+
+        private const val ACTION_TOGGLE_VOICE =
+            "com.wildguard.app.action.TOGGLE_VOICE"
+
         private const val CHANNEL_ID = "wildguard_monitoring"
         private const val ALERT_CHANNEL_ID = "wildguard_alerts"
 
         private const val SERVICE_NOTIFICATION_ID = 4101
-        private const val ALERT_COOLDOWN = 20_000L
 
         private const val CAMERA_PERMISSION =
             android.Manifest.permission.CAMERA
@@ -59,7 +68,13 @@ class WildGuardCameraService : LifecycleService() {
     private var cameraExecutor: ExecutorService? = null
 
     private val processing = AtomicBoolean(false)
-    private val lastAlertTime = mutableMapOf<String, Long>()
+    private val tracker = AnimalTracker()
+    private val hazardEngine = HazardEngine()
+    @Volatile private var voiceAlerts: DrivingVoiceAlerts? = null
+    @Volatile private var locationProvider: EncounterLocationProvider? = null
+    private var locationForeground = false
+    private var locationActive = false
+    private val sessionId = UUID.randomUUID().toString()
 
     @Volatile
     private var running = false
@@ -68,6 +83,8 @@ class WildGuardCameraService : LifecycleService() {
         super.onCreate()
 
         createNotificationChannels()
+        voiceAlerts = DrivingVoiceAlerts(applicationContext)
+        locationProvider = EncounterLocationProvider(applicationContext)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
 
@@ -83,6 +100,16 @@ class WildGuardCameraService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
 
         when (intent?.action) {
+
+            ACTION_TOGGLE_VOICE -> {
+                if (!running) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                voiceAlerts?.toggle()
+                refreshMonitoringNotification()
+                return START_STICKY
+            }
 
             ACTION_STOP -> {
                 stopMonitoring()
@@ -102,8 +129,21 @@ class WildGuardCameraService : LifecycleService() {
                 }
 
                 try {
-                    startForegroundSafely()
+                    // Only add location foreground type if selected for this session and available.
+                    locationForeground = intent?.getBooleanExtra(EXTRA_LOG_LOCATION, false) == true &&
+                        locationProvider?.isAvailable() == true
+                    try {
+                        startForegroundSafely()
+                    } catch (e: SecurityException) {
+                        if (!locationForeground) throw e
+                        // A denied/revoked location permission must not prevent camera monitoring.
+                        Log.w(TAG, "Location service type unavailable; continuing camera-only", e)
+                        locationForeground = false
+                        startForegroundSafely()
+                    }
                     running = true
+                    locationActive = locationForeground && locationProvider?.start() == true
+                    refreshMonitoringNotification()
                     startCamera()
                 } catch (e: Exception) {
                     Log.e(TAG, "Unable to start monitoring", e)
@@ -125,7 +165,8 @@ class WildGuardCameraService : LifecycleService() {
             startForeground(
                 SERVICE_NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0) or
+                    (if (locationForeground) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
             )
 
         } else {
@@ -134,6 +175,15 @@ class WildGuardCameraService : LifecycleService() {
                 SERVICE_NOTIFICATION_ID,
                 notification
             )
+        }
+    }
+
+    private fun refreshMonitoringNotification() {
+        try {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(SERVICE_NOTIFICATION_ID, buildServiceNotification())
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to refresh monitoring notification", e)
         }
     }
 
@@ -209,18 +259,28 @@ class WildGuardCameraService : LifecycleService() {
                 bitmap = rotated
             }
 
-            val results = detector?.detect(bitmap).orEmpty()
+            val activeDetector = detector ?: return
+            val results = activeDetector.detect(bitmap, recordHistory = false)
+            if (!running) return
 
-            if (results.isNotEmpty() && running) {
-
-                // Save background detections to History.
-                DetectionHistoryStore.record(
-                    applicationContext,
-                    results
-                )
-
-                // Send notifications with cooldown.
-                sendAnimalAlerts(results)
+            // Empty frames must reach both tracker and hazard engine.
+            val now = SystemClock.elapsedRealtime()
+            val observations = tracker.update(results, bitmap.width, bitmap.height, now)
+            val alerts = hazardEngine.update(observations, bitmap.width, bitmap.height, now)
+                .filter { it.shouldAlert }
+            if (alerts.isNotEmpty() && running) {
+                try {
+                    val location = try {
+                        locationProvider?.snapshot()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Location fix unavailable; continuing without location", e)
+                        null
+                    }
+                    DetectionHistoryStore.recordHazardAlerts(applicationContext, sessionId, alerts, location)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Unable to record tracked encounter", e)
+                }
+                sendAnimalAlerts(alerts)
             }
 
         } catch (e: Exception) {
@@ -235,37 +295,30 @@ class WildGuardCameraService : LifecycleService() {
         }
     }
 
-    private fun sendAnimalAlerts(
-        detections: List<Detection>
-    ) {
-
-        val now = System.currentTimeMillis()
-
-        for (detection in detections) {
-
+    private fun sendAnimalAlerts(encounters: List<AssessedEncounter>) {
+        // Speech does not block notifications, inference, or history logging.
+        if (running) voiceAlerts?.offer(encounters)
+        for (encounter in encounters) {
             if (!running) return
-
-            val label = detection.label
-
-            val previous = lastAlertTime[label] ?: 0L
-
-            // Avoid repeatedly alerting for the same animal.
-            if (now - previous < ALERT_COOLDOWN) {
-                continue
-            }
-
-            lastAlertTime[label] = now
-
+            if (!encounter.shouldAlert) continue
+            val observation = encounter.observation
+            val detection = observation.detection
+            val assessment = encounter.assessment
+            Log.i(TAG, "Encounter #${observation.trackId}: ${detection.label}, visual attention ${assessment.level} (${assessment.score}/100), escalation=${encounter.escalation}")
             showAnimalNotification(
-                label = label,
-                confidence = detection.confidence
+                label = detection.label,
+                confidence = detection.confidence,
+                trackId = observation.trackId,
+                assessment = assessment
             )
         }
     }
 
     private fun showAnimalNotification(
         label: String,
-        confidence: Float
+        confidence: Float,
+        trackId: Long,
+        assessment: HazardAssessment
     ) {
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -282,6 +335,7 @@ class WildGuardCameraService : LifecycleService() {
             "cow" -> "Cow"
             "monkey" -> "Monkey"
             "tapir" -> "Tapir"
+            "deer" -> "Deer"
             "dog" -> "Dog"
             "person" -> "Person"
             else -> label
@@ -292,15 +346,18 @@ class WildGuardCameraService : LifecycleService() {
             ALERT_CHANNEL_ID
         )
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("WildGuard - Wildlife Alert")
+            .setContentTitle("WildGuard - ${assessment.level.displayName}")
             .setContentText(
-                "$animalName detected - ${(confidence * 100).toInt()}% confidence"
+                "$animalName detected - ${assessment.score}/100 visual score"
             )
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText(
-                        "Wildlife detected: $animalName\n" +
-                                "Confidence: ${(confidence * 100).toInt()}%"
+                        "Detected: $animalName\n" +
+                                "Visual attention: ${assessment.level.displayName} (${assessment.score}/100)\n" +
+                                "${assessment.reason}\n" +
+                                "Model confidence: ${(confidence * 100).toInt()}%\n" +
+                                "Experimental score, not distance or collision probability."
                     )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -312,7 +369,7 @@ class WildGuardCameraService : LifecycleService() {
         try {
 
             NotificationManagerCompat.from(this).notify(
-                5000 + label.hashCode().and(0x7FFFFFFF) % 1000,
+                5000 + (trackId % 1_000_000L).toInt(),
                 notification
             )
 
@@ -339,14 +396,31 @@ class WildGuardCameraService : LifecycleService() {
                     PendingIntent.FLAG_IMMUTABLE
         )
 
+        val voiceEnabled = voiceAlerts?.enabled == true
+        val voiceToggle = PendingIntent.getService(
+            this,
+            101,
+            Intent(this, WildGuardCameraService::class.java).setAction(ACTION_TOGGLE_VOICE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(
             this,
             CHANNEL_ID
         )
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("WildGuard Driving Mode")
-            .setContentText("Wildlife monitoring is active")
+            .setContentText(
+                (if (voiceEnabled) "Voice enabled" else "Voice muted") +
+                    (if (locationActive) " · Location logging enabled" else " · Location off")
+            )
             .setContentIntent(pendingIntent)
+            .addAction(
+                if (voiceEnabled) android.R.drawable.ic_lock_silent_mode else android.R.drawable.ic_lock_silent_mode_off,
+                if (voiceEnabled) "Mute voice" else "Unmute voice",
+                voiceToggle
+            )
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -422,6 +496,12 @@ class WildGuardCameraService : LifecycleService() {
 
     private fun stopMonitoring() {
 
+        locationProvider?.stop()
+        locationActive = false
+        locationForeground = false
+        voiceAlerts?.close()
+        voiceAlerts = null
+
         if (!running && detector == null) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -455,6 +535,12 @@ class WildGuardCameraService : LifecycleService() {
     override fun onDestroy() {
 
         running = false
+        locationProvider?.stop()
+        locationProvider = null
+        locationActive = false
+        locationForeground = false
+        voiceAlerts?.close()
+        voiceAlerts = null
 
         try {
             imageAnalysis?.clearAnalyzer()

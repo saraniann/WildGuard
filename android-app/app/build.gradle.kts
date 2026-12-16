@@ -69,8 +69,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
 
-    // TensorFlow Lite
-    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    // ONNX Runtime for on-device YOLO inference
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // Testing
     testImplementation(libs.junit)

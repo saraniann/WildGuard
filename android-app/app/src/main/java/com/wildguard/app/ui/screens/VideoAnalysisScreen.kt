@@ -557,7 +557,7 @@ fun VideoAnalysisScreen() {
                 if (detector != null) {
 
                     Text(
-                        text = "Classes: Cow, Monkey, Tapir, Dog, Person",
+                        text = "Classes: Cow, Monkey, Tapir, Dog, Person, Deer",
 
                         style = MaterialTheme.typography.bodySmall,
 

@@ -10,8 +10,11 @@ runs/
 *.onnx
 *.tflite
 
-# Large or private datasets and test videos
+# Large or private datasets and test videos.
+# dataset/ is the original five-class set.
+# datasets/ holds deer-raw and the merged wildguard-v2 set.
 dataset/
+datasets/
 dataset.zip
 testing/videos/
 

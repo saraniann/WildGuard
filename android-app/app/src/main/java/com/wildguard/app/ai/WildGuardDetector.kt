@@ -1,4 +1,3 @@
-
 package com.wildguard.app.ai
 
 import android.content.Context
@@ -7,7 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.util.Log
-import org.tensorflow.lite.Interpreter
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
@@ -27,21 +30,25 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
     companion object {
         private const val TAG = "WildGuardDetector"
-        private const val MODEL_NAME = "best.tflite"
+        private const val MODEL_NAME = "wildguard-v2.onnx"
         private const val INPUT_SIZE = 640
-        private const val NUM_CLASSES = 5
         private const val NUM_CANDIDATES = 8400
         private const val CONFIDENCE_THRESHOLD = 0.40f
         private const val SPECIFIC_CLASS_THRESHOLD = 0.70f
         private const val IOU_THRESHOLD = 0.45f
 
         private val CLASS_NAMES = listOf(
-            "Cow", "Monkey", "Tapir", "Dog", "Person"
+            "Cow", "Monkey", "Tapir", "Dog", "Person", "Deer"
         )
+
+        private val NUM_CLASSES = CLASS_NAMES.size
+        private val OUTPUT_CHANNELS = 4 + NUM_CLASSES
     }
 
     private val appContext = context.applicationContext
-    private val interpreter: Interpreter
+    private val environment = OrtEnvironment.getEnvironment()
+    private val session: OrtSession
+    private val inputName: String
 
     @Volatile
     private var closed = false
@@ -53,50 +60,45 @@ class WildGuardDetector(context: Context) : AutoCloseable {
             .open(MODEL_NAME)
             .use { it.readBytes() }
 
-        val modelBuffer = ByteBuffer
-            .allocateDirect(modelBytes.size)
-            .order(ByteOrder.nativeOrder())
+        val createdSession = OrtSession.SessionOptions().use { options ->
+            options.setIntraOpNumThreads(4)
+            environment.createSession(modelBytes, options)
+        }
 
-        modelBuffer.put(modelBytes)
-        modelBuffer.rewind()
+        try {
+            val modelInputName = createdSession.inputNames.single()
+            val input = createdSession.inputInfo.getValue(modelInputName).info as TensorInfo
+            val output = createdSession.outputInfo.values.single().info as TensorInfo
 
-        interpreter = Interpreter(
-            modelBuffer,
-            Interpreter.Options().apply {
-                setNumThreads(4)
+            require(input.type == OnnxJavaType.FLOAT &&
+                input.shape.contentEquals(longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong()))) {
+                "Unexpected input tensor: ${input.type}, ${input.shape.contentToString()}"
             }
-        )
+            require(output.type == OnnxJavaType.FLOAT &&
+                output.shape.contentEquals(longArrayOf(1, OUTPUT_CHANNELS.toLong(), NUM_CANDIDATES.toLong()))) {
+                "Unexpected output tensor: ${output.type}, ${output.shape.contentToString()}"
+            }
 
-        val input = interpreter.getInputTensor(0)
-        val output = interpreter.getOutputTensor(0)
-
-        require(input.shape().contentEquals(intArrayOf(1, 3, 640, 640))) {
-            "Unexpected input shape: ${input.shape().contentToString()}"
+            session = createdSession
+            inputName = modelInputName
+            Log.i(TAG, "WildGuard v2 ONNX model loaded: ${output.shape.contentToString()}")
+        } catch (error: Throwable) {
+            createdSession.close()
+            throw error
         }
-
-        require(output.shape().contentEquals(intArrayOf(1, 9, 8400))) {
-            "Unexpected output shape: ${output.shape().contentToString()}"
-        }
-
-        Log.i(TAG, "YOLO model loaded successfully")
-        Log.i(TAG, "Input: ${input.shape().contentToString()}")
-        Log.i(TAG, "Output: ${output.shape().contentToString()}")
     }
 
     @Synchronized
-    fun detect(bitmap: Bitmap): List<Detection> {
+    fun detect(bitmap: Bitmap, recordHistory: Boolean = true): List<Detection> {
 
         check(!closed) {
-            "YOLO interpreter has already been closed"
+            "YOLO session has already been closed"
         }
 
         require(!bitmap.isRecycled)
 
         val originalWidth = bitmap.width
         val originalHeight = bitmap.height
-
-        Log.i(TAG, "Starting inference...")
-        Log.i(TAG, "Image: ${originalWidth}x${originalHeight}")
 
         // Letterbox preprocessing
         val scale = min(
@@ -159,84 +161,33 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
         inputBuffer.rewind()
 
-        // Run inference
-        val outputBuffer = ByteBuffer
-            .allocateDirect(9 * NUM_CANDIDATES * 4)
-            .order(ByteOrder.nativeOrder())
-
-        interpreter.run(inputBuffer, outputBuffer)
-        outputBuffer.rewind()
-
-        val predictions = Array(9) {
-            FloatArray(NUM_CANDIDATES)
-        }
-
-        for (channel in 0 until 9) {
-            for (candidate in 0 until NUM_CANDIDATES) {
-                predictions[channel][candidate] = outputBuffer.float
-            }
-        }
-
-        // Inspect coordinate ranges
-        var maxCoordinate = 0f
-
-        for (channel in 0 until 4) {
-            val values = predictions[channel]
-            val validValues = values.filter { it.isFinite() }
-
-            val minimum = validValues.minOrNull() ?: 0f
-            val maximum = validValues.maxOrNull() ?: 0f
-
-            maxCoordinate = max(
-                maxCoordinate,
-                validValues.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
-            )
-
-            Log.i(
-                TAG,
-                "Coordinate channel $channel: min=$minimum max=$maximum"
-            )
-        }
-
-        // Normalized coordinates require conversion to 640px.
-        val coordinateScale = if (maxCoordinate <= 2f) {
-            Log.i(TAG, "Normalized coordinates detected")
-            INPUT_SIZE.toFloat()
-        } else {
-            Log.i(TAG, "Pixel coordinates detected")
-            1f
-        }
-
-        Log.i(TAG, "Coordinate scale: $coordinateScale")
-
-        // Check class confidence scores
-        val classMax = FloatArray(NUM_CLASSES)
-        val candidateCounts = IntArray(NUM_CLASSES)
-
-        for (classIndex in 0 until NUM_CLASSES) {
-            for (i in 0 until NUM_CANDIDATES) {
-
-                val confidence = predictions[4 + classIndex][i]
-
-                if (confidence.isFinite()) {
-                    classMax[classIndex] = max(
-                        classMax[classIndex],
-                        confidence
-                    )
-
-                    if (confidence >= CONFIDENCE_THRESHOLD) {
-                        candidateCounts[classIndex]++
+        // The exported YOLO11 model has four box channels and one score per class.
+        // The Java API copies the output to JVM arrays; close native resources after reading.
+        val predictions = OnnxTensor.createTensor(
+            environment,
+            inputBuffer.asFloatBuffer(),
+            longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
+        ).use { inputTensor ->
+            session.run(mapOf(inputName to inputTensor)).use { result ->
+                val batch = result[0].value as Array<*>
+                val channels = batch.single() as Array<*>
+                require(channels.size == OUTPUT_CHANNELS)
+                Array(OUTPUT_CHANNELS) { channel ->
+                    (channels[channel] as FloatArray).also {
+                        require(it.size == NUM_CANDIDATES)
                     }
                 }
             }
-
-            Log.i(
-                TAG,
-                "${CLASS_NAMES[classIndex]}: " +
-                        "max=${classMax[classIndex]}, " +
-                        "candidates=${candidateCounts[classIndex]}"
-            )
         }
+
+        // Retain compatibility with either normalized or pixel-space boxes.
+        // WildGuard v2 is exported with a fixed 640px input.
+        val maxCoordinate = (0 until 4).maxOf { channel ->
+            predictions[channel].fold(0f) { largest, value ->
+                if (value.isFinite()) max(largest, kotlin.math.abs(value)) else largest
+            }
+        }
+        val coordinateScale = if (maxCoordinate <= 2f) INPUT_SIZE.toFloat() else 1f
 
         val detections = mutableListOf<Detection>()
 
@@ -273,7 +224,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
             if (!centerX.isFinite() ||
                 !centerY.isFinite() ||
                 !width.isFinite() ||
-                !height.isFinite()
+                !height.isFinite() || width <= 0f || height <= 0f
             ) {
                 continue
             }
@@ -312,8 +263,6 @@ class WildGuardDetector(context: Context) : AutoCloseable {
             )
         }
 
-        Log.i(TAG, "Candidates before NMS: ${detections.size}")
-
         // Suppress overlaps before changing the displayed labels.
         // Keep original classId for compatibility with existing callers.
         val results = applyNms(detections).map { detection ->
@@ -324,24 +273,14 @@ class WildGuardDetector(context: Context) : AutoCloseable {
             }
         }
 
-        Log.i(TAG, "Final detections: ${results.size}")
-
-        results.forEach {
-            Log.i(
-                TAG,
-                "${it.label}: ${(it.confidence * 100).toInt()}%"
-            )
-        }
-
-        // SAVE FINAL DETECTIONS TO HISTORY
-        if (results.isNotEmpty()) {
+        // Preserve the existing detection history behavior.
+        if (recordHistory && results.isNotEmpty()) {
             try {
                 DetectionHistoryStore.record(
                     appContext,
                     results
                 )
 
-                Log.i(TAG, "Detection history updated")
 
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to save detection history", e)
@@ -420,9 +359,9 @@ class WildGuardDetector(context: Context) : AutoCloseable {
     @Synchronized
     override fun close() {
         if (!closed) {
-            interpreter.close()
+            session.close()
             closed = true
-            Log.i(TAG, "YOLO interpreter released")
+            Log.i(TAG, "YOLO ONNX session released")
         }
     }
 }
