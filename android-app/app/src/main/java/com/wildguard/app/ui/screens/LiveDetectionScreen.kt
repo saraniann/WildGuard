@@ -172,6 +172,15 @@ internal fun DrivePanel() {
     }
     val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val notifications = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    fun channelAvailable(id: String): Boolean {
+        if (!notifications) return false
+        if (android.os.Build.VERSION.SDK_INT < 26) return true
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val channel = manager?.getNotificationChannel(id) ?: return true
+        return channel.importance != android.app.NotificationManager.IMPORTANCE_NONE
+    }
+    val monitorVisible = channelAvailable("wildguard_monitoring")
+    val alertsVisible = channelAvailable("wildguard_alerts")
     val gps = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
     val location = when {
         !active -> "Optional"
@@ -191,11 +200,33 @@ internal fun DrivePanel() {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row {
                     Readout("Camera access", if (camera) "Allowed" else "Required", Modifier.weight(1f))
-                    Readout("Notifications", if (notifications) "Allowed" else "Disabled", Modifier.weight(1f))
+                    Readout("Notifications", when {
+                        !notifications -> "Disabled"
+                        !monitorVisible || !alertsVisible -> "Partly disabled"
+                        else -> "Allowed"
+                    }, Modifier.weight(1f))
                 }
                 Row {
                     Readout("Voice alerts", voice, Modifier.weight(1f))
                     Readout("Location logging", location, Modifier.weight(1f))
+                }
+                if (!monitorVisible || !alertsVisible) {
+                    Text(when {
+                        !notifications -> "Notifications are off. Use the in-app Stop button to end monitoring."
+                        !monitorVisible -> "Monitoring controls are hidden. Stop monitoring here."
+                        else -> "Wildlife alert notifications are off."
+                    }, color = scheme.error, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + context.packageName))
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            android.widget.Toast.makeText(context, "Open Android Settings > Apps > WildGuard", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("Open app settings") }
+                }
+                if (active && (age > 10000L || WildGuardCameraService.frameError)) {
+                    Text("Camera analysis is interrupted. Stop and restart monitoring while stationary.",
+                        color = scheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (permissionMessage.isNotBlank() && !active) Text(permissionMessage, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = {
@@ -208,7 +239,8 @@ internal fun DrivePanel() {
                         else ButtonDefaults.buttonColors()) {
                     Text(if (active) "Stop monitoring" else "Start driving mode")
                 }
-                Text(if (active) "Monitoring continues outside this screen. Stop it here or from the notification."
+                Text(if (active && !monitorVisible) "Stop monitoring here before leaving your session."
+                    else if (active) "Stop monitoring here or from the notification. If Android closes WildGuard, restart monitoring manually."
                     else "Mount your phone facing the road. Check sound in Settings before driving.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }

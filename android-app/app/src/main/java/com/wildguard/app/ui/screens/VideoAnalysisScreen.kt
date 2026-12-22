@@ -172,7 +172,7 @@ private fun trackDuration(clip: File): Long {
 }
 
 private suspend fun scan(context: Context, clip: File, evidence: File, playbackDuration: Long,
-                         progress: (Int, Int, Int) -> Unit): List<Sighting> =
+                         intervalMs: Long, progress: (Int, Int, Int) -> Unit): List<Sighting> =
     withContext(Dispatchers.IO) {
         val reader = MediaMetadataRetriever()
         try {
@@ -196,7 +196,8 @@ private suspend fun scan(context: Context, clip: File, evidence: File, playbackD
             Log.i(MEDIA_TAG, "Duration: retriever=$metadataDuration ms, player=$playbackDuration ms, selected=$duration ms")
             if (duration <= 0) throw MediaFailure("Video duration unavailable. Let playback load, then retry.")
             if (duration > MAX_DURATION_MS) throw MediaFailure("Select a clip of 10 minutes or less.")
-            val total = ((duration + 499) / 500).toInt()
+            require(intervalMs == 500L || intervalMs == 1000L)
+            val total = ((duration + intervalMs - 1) / intervalMs).toInt()
             val review = MediaReview()
             var skipped = 0
             var consecutiveMisses = 0
@@ -206,7 +207,7 @@ private suspend fun scan(context: Context, clip: File, evidence: File, playbackD
             detector.use {
                 for (i in 0 until total) {
                     currentCoroutineContext().ensureActive()
-                    val time = i * 500L
+                    val time = i * intervalMs
                     val frame = try { reader.sample(time) }
                     catch (e: RuntimeException) {
                         lastDecodeError = e
@@ -431,7 +432,8 @@ private fun LocalClipReview(directory: File) {
     var selected by remember { mutableStateOf<Sighting?>(null) }
     var still by remember { mutableStateOf<Bitmap?>(null) }
     var frameNote by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Samples twice per second. Brief appearances can be missed.") }
+    var quickPreview by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Standard: two samples per second. Brief appearances can be missed.") }
     var position by remember { mutableLongStateOf(0L) }
 
     DisposableEffect(owner) {
@@ -500,6 +502,13 @@ private fun LocalClipReview(directory: File) {
             if (running == null && message.isNotEmpty()) Text(message)
             Spacer(Modifier.height(12.dp))
             if (running == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !quickPreview, onClick = { quickPreview = false }, label = { Text("Standard") })
+                    FilterChip(selected = quickPreview, onClick = { quickPreview = true }, label = { Text("Quick preview") })
+                }
+                Text(if (quickPreview) "1 sample/sec · fewer frames, may miss more brief appearances."
+                    else "2 samples/sec · better temporal coverage.", style = MaterialTheme.typography.bodySmall)
                 Button(onClick = {
                     // Pausing alone keeps codecs allocated. Release before frame extraction.
                     position = player?.currentPosition ?: 0L
@@ -513,6 +522,8 @@ private fun LocalClipReview(directory: File) {
                     count = 0
                     total = 0
                     skipped = 0
+                    val interval = if (quickPreview) 1000L else 500L
+                    val modeLabel = if (quickPreview) "Quick preview" else "Standard"
                     status = "Opening clip…"
                     job = scope.launch {
                         val start = SystemClock.elapsedRealtime()
@@ -521,14 +532,16 @@ private fun LocalClipReview(directory: File) {
                                 evidence.deleteRecursively()
                                 check(evidence.mkdirs())
                             }
-                            events = scan(context, clip, evidence, playbackDuration) { done, size, missed ->
+                            events = scan(context, clip, evidence, playbackDuration, interval) { done, size, missed ->
                                 count = done
                                 total = size
                                 skipped = missed
-                                status = "${done * 100 / size}% · $done of $size samples"
+                                val elapsed = SystemClock.elapsedRealtime() - start
+                                val remaining = if (done >= 3 && done < size) " · ~${stamp(elapsed * (size - done) / done)} left" else ""
+                                status = "$modeLabel · ${done * 100 / size}% · $done of $size samples$remaining"
                             }
                             val elapsed = stamp(SystemClock.elapsedRealtime() - start)
-                            status = "${events.size} confirmed tracks · ${count - skipped} frames read · $elapsed elapsed"
+                            status = "$modeLabel · ${events.size} confirmed tracks · ${count - skipped} frames read · $elapsed elapsed"
                         } catch (e: CancellationException) {
                             status = "Analysis cancelled"
                             throw e

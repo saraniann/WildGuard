@@ -30,6 +30,28 @@ private class AccountState(context: Context, private val scope: CoroutineScope) 
     var note by mutableStateOf("")
     var busy by mutableStateOf(false)
     private var recovery: Member? = null
+    var resendAfter by mutableStateOf(0L)
+        private set
+
+    private fun startCooldown() {
+        resendAfter = android.os.SystemClock.elapsedRealtime() + 60_000L
+    }
+
+    fun resendCode() {
+        if (busy || android.os.SystemClock.elapsedRealtime() < resendAfter) return
+        val address = email.trim()
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches()) {
+            note = "Enter a valid email first."
+            return
+        }
+        val reset = screen == "recover"
+        if (!reset && screen != "verify") return
+        runTask {
+            if (reset) AccountApi.recover(address) else AccountApi.resend(address)
+            startCooldown()
+            note = "Request accepted. Check your inbox and spam folder for the latest code."
+        }
+    }
     private var job: Job? = null
     private var generation = 0
     fun show(where: String) {
@@ -83,10 +105,10 @@ private class AccountState(context: Context, private val scope: CoroutineScope) 
             "login" -> signedIn(AccountApi.login(email, pass))
             "signup" -> {
                 val result = AccountApi.signup(email, pass, name.trim())
-                if (result != null) signedIn(result) else show("verify")
+                if (result != null) signedIn(result) else { startCooldown(); show("verify") }
             }
             "verify" -> signedIn(AccountApi.verify(email, code.trim(), false))
-            "forgot" -> { AccountApi.recover(email); show("recover") }
+            "forgot" -> { AccountApi.recover(email); startCooldown(); show("recover") }
             "recover" -> { val m = AccountApi.verify(email, code.trim(), true); show("new"); recovery = m }
             "new" -> {
                 val m = recovery ?: error("Expired reset")
@@ -222,9 +244,13 @@ private fun AccountPage(state: AccountState) {
                     OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(),
                         enabled = !busy, label = { Text("Display name") }, singleLine = true)
                 }
-                if (usesEmail) OutlinedTextField(state.email, { state.email = it.trim() }, Modifier.fillMaxWidth(),
+                if (usesEmail) OutlinedTextField(state.email, { if (isCode && state.email != it.trim()) code = ""; state.email = it.trim() }, Modifier.fillMaxWidth(),
                     enabled = !busy, label = { Text("Email address") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                if (isCode) Text(
+                    if (mode == "recover") "Enter the latest password reset code for this email. A sign-up code will not work."
+                    else "Enter the latest sign-up code for this email. Check your spam folder if needed.",
+                    style = MaterialTheme.typography.bodySmall)
                 if (isCode) OutlinedTextField(code, { code = it.filter { ch -> ch.isDigit() }.take(12) },
                     Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, label = { Text("Email code") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
@@ -264,9 +290,24 @@ private fun AccountPage(state: AccountState) {
                     TextButton(enabled = !busy, onClick = { state.show("verify") }) { Text("Enter sign-up code") }
                     TextButton(enabled = !busy, onClick = { state.show("recover") }) { Text("Enter reset code") }
                 }
-                if (mode == "verify") TextButton(enabled = !busy, onClick = {
-                    state.runTask { AccountApi.resend(state.email); state.note = "Check your inbox for a new code." }
-                }) { Text("Resend code") }
+                if (isCode) {
+                    val deadline = state.resendAfter
+                    var now by remember(deadline) { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+                    LaunchedEffect(deadline) {
+                        while (now < deadline) {
+                            delay(500L)
+                            now = android.os.SystemClock.elapsedRealtime()
+                        }
+                    }
+                    val seconds = (deadline - now + 999L).coerceAtLeast(0L) / 1000L
+                    TextButton(enabled = !busy && seconds == 0L, onClick = {
+                        code = ""
+                        state.resendCode()
+                    }) {
+                        Text(if (seconds > 0) "Resend in ${seconds}s"
+                            else if (mode == "recover") "Resend reset code" else "Resend sign-up code")
+                    }
+                }
                 if (mode == "profile") {
                     OutlinedButton(enabled = !busy, onClick = { state.close() }, modifier = Modifier.fillMaxWidth()) { Text("Open WildGuard") }
                     TextButton(enabled = !busy, onClick = { state.signOut() }) { Text("Sign out") }
