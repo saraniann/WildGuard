@@ -77,6 +77,32 @@ class WildGuardCameraService : LifecycleService() {
     private var detector: WildGuardDetector? = null
     private var cameraExecutor: ExecutorService? = null
 
+    // Refresh only on status transitions, not on every camera frame.
+    private val healthHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastHealth = ""
+    private fun health(): String = when {
+        frameError -> "Analysis failed"
+        SystemClock.elapsedRealtime() - frameTime > 10_000L -> "No recent frames"
+        firstFrame -> "Monitoring active"
+        else -> "Starting camera"
+    }
+    private val healthCheck = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if (!hasCameraPermission()) {
+                Log.w(TAG, "Camera permission lost; stopping monitoring")
+                stopMonitoring()
+                return
+            }
+            val next = health()
+            if (next != lastHealth) {
+                lastHealth = next
+                refreshMonitoringNotification()
+            }
+            healthHandler.postDelayed(this, 2000L)
+        }
+    }
+
     private val processing = AtomicBoolean(false)
     private val tracker = AnimalTracker()
     private val hazardEngine = HazardEngine()
@@ -126,7 +152,7 @@ class WildGuardCameraService : LifecycleService() {
                 }
                 voiceAlerts?.toggle()
                 refreshMonitoringNotification()
-                return START_STICKY
+                return START_NOT_STICKY
             }
 
             ACTION_STOP -> {
@@ -134,10 +160,15 @@ class WildGuardCameraService : LifecycleService() {
                 return START_NOT_STICKY
             }
 
-            ACTION_START, null -> {
+            // Restarting a killed process must not start the camera without a new user action.
+            null -> {
+                if (!running) stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
 
                 if (running) {
-                    return START_STICKY
+                    return START_NOT_STICKY
                 }
 
                 if (!hasCameraPermission()) {
@@ -166,6 +197,9 @@ class WildGuardCameraService : LifecycleService() {
                     frameTime = SystemClock.elapsedRealtime()
                     loggingLocation = locationActive
                     sessionOpen = true
+                    lastHealth = health()
+                    healthHandler.removeCallbacks(healthCheck)
+                    healthHandler.postDelayed(healthCheck, 2000L)
                     refreshMonitoringNotification()
                     startCamera()
                 } catch (e: Exception) {
@@ -176,7 +210,7 @@ class WildGuardCameraService : LifecycleService() {
             }
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startForegroundSafely() {
@@ -424,6 +458,11 @@ class WildGuardCameraService : LifecycleService() {
         )
 
         val voiceEnabled = voiceAlerts?.enabled == true
+        val stopAction = PendingIntent.getService(
+            this, 102,
+            Intent(this, WildGuardCameraService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val voiceToggle = PendingIntent.getService(
             this,
             101,
@@ -436,7 +475,7 @@ class WildGuardCameraService : LifecycleService() {
             CHANNEL_ID
         )
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("WildGuard Driving Mode")
+            .setContentTitle("WildGuard · " + if (running) health() else "Starting camera")
             .setContentText(
                 (if (voiceEnabled) "Voice enabled" else "Voice muted") +
                     (if (locationActive) " · Location logging enabled" else " · Location off")
@@ -447,6 +486,7 @@ class WildGuardCameraService : LifecycleService() {
                 if (voiceEnabled) "Mute voice" else "Unmute voice",
                 voiceToggle
             )
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop monitoring", stopAction)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -522,6 +562,9 @@ class WildGuardCameraService : LifecycleService() {
     }
 
     private fun stopMonitoring() {
+        healthHandler.removeCallbacks(healthCheck)
+        sessionOpen = false
+        loggingLocation = false
 
         locationProvider?.stop()
         locationActive = false
@@ -560,6 +603,7 @@ class WildGuardCameraService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        healthHandler.removeCallbacks(healthCheck)
         getSharedPreferences("wildguard_voice", MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(voicePreferenceListener)
 
