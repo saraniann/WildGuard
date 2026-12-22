@@ -136,7 +136,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 }
             }
             "Test voice" -> {
-                var result by remember { mutableStateOf("Checking speech engine…") }
+                var result by remember { mutableStateOf("Offline clips ready. No speech engine needed.") }
                 val controller = remember(ctx) { DrivingVoiceAlerts(ctx) }
                 DisposableEffect(controller) {
                     controller.onDiagnostic = { result = it }
@@ -144,8 +144,8 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 }
                 SoundCheck()
                 Group("Speech check") {
-                    Option("Offline English", result)
-                    Option("Play sample", if (voice) "Test only. Deer detected." else "Enable Voice alerts in Settings first.") {
+                    Option("Bundled offline voice", result)
+                    Option("Play sample", if (voice) "Test only. Possible deer detected." else "Enable Voice alerts in Settings first.") {
                         if (voice) controller.testSpeech() else ctx.notice("Voice alerts are muted.")
                     }
                     Option("Sound settings", "Check media volume and Bluetooth output") {
@@ -202,7 +202,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 Option("Responsible use", "Configure and test while stationary. Do not rely on the app for driving decisions. Use only media you are allowed to analyse and respect other people’s privacy.")
             }
             "Help & troubleshooting" -> Group("Common questions") {
-                Option("No spoken alerts?", "Turn on Voice alerts, then play the sample. Check media volume, Bluetooth routing and installed offline English speech data.")
+                Option("No spoken alerts?", "Turn on Voice alerts, play the test tone and bundled voice clip, then check media volume and Bluetooth output. No installed speech engine is needed.")
                 Option("No notification sound?", "Check the Wildlife Alerts channel in Android. Notification sound and speech are separate.")
                 Option("No saved location?", "Choose Start with location, allow location and enable device location. A recent fix may not be available, especially indoors.")
                 Option("Why is the label wrong?", "The model can confuse unfamiliar subjects. Confidence is not proof of identification. Keep a note of the test input and mode for the team.")
@@ -219,7 +219,9 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 Group("WildGuard") {
                     Option("App version", version)
                     Option("Project", "Universiti Sains Malaysia · CAT304 · Group 39")
-                    Option("Detection model", "YOLO11n · ONNX Runtime · On-device inference")
+                    Option("Detection model", com.wildguard.app.ai.WildGuardDetector.MODEL_NAME.removeSuffix(".onnx") + " · YOLO11n")
+                    Option("Inference", "ONNX Runtime · On-device · Experimental")
+                    Option("Voice playback", "Bundled offline English audio · No speech engine required")
                     Option("Supported classes", "Cow, monkey, tapir, dog, person and deer")
                 }
             }
@@ -335,8 +337,29 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
     ) {
         item {
             Text("History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("${rows.size} records · ${rows.count { category(it.label) == "Animals" }} animal detections",
+            Text("${rows.size} records · ${rows.count { category(it.label) == "Animals" }} animal-labelled records",
                 style = MaterialTheme.typography.bodyMedium)
+            val namedAnimals = setOf("cow", "monkey", "tapir", "dog", "deer")
+            val animalCounts = rows.filter { it.label.trim().lowercase() in namedAnimals }
+                .groupingBy { it.label.trim().lowercase() }.eachCount().entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            if (animalCounts.isNotEmpty()) {
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Recorded animal labels", style = MaterialTheme.typography.titleMedium)
+                        for ((label, n) in animalCounts) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(label.replaceFirstChar { it.uppercaseChar() })
+                                Text(n.toString(), fontWeight = FontWeight.SemiBold)
+                            }
+                            LinearProgressIndicator(progress = { n.toFloat() / animalCounts.sumOf { it.value } },
+                                modifier = Modifier.fillMaxWidth())
+                        }
+                        Text("Counts from saved model labels, not verified sightings or unique animals.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(enabled = rows.isNotEmpty(), onClick = { export.launch("WildGuard-history.csv") }) { Text("Export all CSV") }
                 TextButton(enabled = rows.isNotEmpty(), onClick = { clear = true }) {

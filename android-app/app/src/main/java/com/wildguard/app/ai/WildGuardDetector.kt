@@ -30,7 +30,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
     companion object {
         private const val TAG = "WildGuardDetector"
-        private const val MODEL_NAME = "wildguard-v3.onnx"
+        internal const val MODEL_NAME = "wildguard-v3.onnx"
         private const val INPUT_SIZE = 640
         private const val NUM_CANDIDATES = 8400
         private const val CONFIDENCE_THRESHOLD = 0.40f
