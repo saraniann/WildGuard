@@ -30,7 +30,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
     companion object {
         private const val TAG = "WildGuardDetector"
-        private const val MODEL_NAME = "wildguard-v2.onnx"
+        private const val MODEL_NAME = "wildguard-v3.onnx"
         private const val INPUT_SIZE = 640
         private const val NUM_CANDIDATES = 8400
         private const val CONFIDENCE_THRESHOLD = 0.40f
@@ -81,7 +81,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
             session = createdSession
             inputName = modelInputName
-            Log.i(TAG, "WildGuard v2 ONNX model loaded: ${output.shape.contentToString()}")
+            Log.i(TAG, "WildGuard v3 ONNX model loaded: ${output.shape.contentToString()}")
         } catch (error: Throwable) {
             createdSession.close()
             throw error
