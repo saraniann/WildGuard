@@ -1,4 +1,3 @@
-
 package com.wildguard.app.service
 
 import android.app.Notification
@@ -37,6 +36,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WildGuardCameraService : LifecycleService() {
 
     companion object {
+        @Volatile internal var sessionOpen = false
+            private set
+        @Volatile internal var firstFrame = false
+            private set
+        @Volatile internal var frameError = false
+            private set
+        @Volatile internal var frameTime = 0L
+            private set
+        @Volatile internal var loggingLocation = false
+            private set
+
         private const val TAG = "WildGuardCameraService"
 
         const val ACTION_START =
@@ -151,6 +161,11 @@ class WildGuardCameraService : LifecycleService() {
                     }
                     running = true
                     locationActive = locationForeground && locationProvider?.start() == true
+                    firstFrame = false
+                    frameError = false
+                    frameTime = SystemClock.elapsedRealtime()
+                    loggingLocation = locationActive
+                    sessionOpen = true
                     refreshMonitoringNotification()
                     startCamera()
                 } catch (e: Exception) {
@@ -271,6 +286,9 @@ class WildGuardCameraService : LifecycleService() {
             val results = activeDetector.detect(bitmap, recordHistory = false)
             if (!running) return
 
+            frameTime = SystemClock.elapsedRealtime()
+            firstFrame = true
+            frameError = false
             // Empty frames must reach both tracker and hazard engine.
             val now = SystemClock.elapsedRealtime()
             val observations = tracker.update(results, bitmap.width, bitmap.height, now)
@@ -293,6 +311,7 @@ class WildGuardCameraService : LifecycleService() {
 
         } catch (e: Exception) {
 
+            if (running) frameError = true
             Log.e(TAG, "Frame analysis failed", e)
 
         } finally {
@@ -564,6 +583,8 @@ class WildGuardCameraService : LifecycleService() {
 
         cameraExecutor?.shutdownNow()
 
+        sessionOpen = false
+        loggingLocation = false
         super.onDestroy()
 
         Log.i(TAG, "Driving service destroyed")

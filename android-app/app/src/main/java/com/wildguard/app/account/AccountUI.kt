@@ -275,3 +275,6 @@ private fun AccountPage(state: AccountState) {
         }
     }
 }
+
+@Composable
+internal fun dashboardName(): String = LocalAccount.current.member?.name.orEmpty()
