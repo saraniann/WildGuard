@@ -1,6 +1,6 @@
 package com.wildguard.app.ai
 
-/** Speech is supplementary; every encounter still receives a normal notification. */
+/** Speech supplements notifications for alert-eligible encounters. */
 data class VoiceAlert(val label: String, val level: HazardLevel, val score: Int, val message: String)
 
 object VoiceAlertPolicy {
@@ -15,9 +15,14 @@ object VoiceAlertPolicy {
             HazardLevel.ELEVATED -> "Caution. "
             HazardLevel.HIGH -> "High alert. "
         }
-        // Avoid claiming an exact location, distance or time to collision.
-        return VoiceAlert(label, selected.assessment.level, selected.assessment.score,
-            "$prefix$label detected.")
+        // The generic warning must use the same exact phrase at every level.
+        // Keep prioritization and the existing phrase for all recognized classes.
+        val message = if (label.equals("Unidentified object", ignoreCase = true)) {
+            "Object detected ahead."
+        } else {
+            "$prefix$label detected."
+        }
+        return VoiceAlert(label, selected.assessment.level, selected.assessment.score, message)
     }
 }
 
