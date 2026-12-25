@@ -44,7 +44,8 @@ class HazardEngine {
 
     /**
      * Use the same monotonic timestamp as the tracker. Call on every analyzed frame.
-     * Initial confirmed encounters are never suppressed by the visual score.
+     * A confirmed encounter can alert only inside the estimated forward image region.
+     * All observations still receive an assessment, including outside-region detections.
      */
     @Synchronized
     fun update(
@@ -80,9 +81,13 @@ class HazardEngine {
             var shouldAlert = false
             var escalation = false
 
-            if (observation.confirmed) {
+            // The existing tapered region has a positive forward score only inside
+            // its edges (using the bounding box bottom-center). Keep relevance
+            // scoring separate from this binary eligibility decision.
+            val insideMonitoredRegion = assessment.forwardRegionScore > 0f
+            if (observation.confirmed && insideMonitoredRegion) {
                 if (previousLevel == null) {
-                    // First confirmed encounter: inform the driver even outside the estimated region.
+                    // First eligible confirmed encounter; no minimum overall score.
                     shouldAlert = true
                 } else if (assessment.level.ordinal > previousLevel.ordinal) {
                     if (state.pendingLevel == assessment.level) state.pendingCount++
@@ -98,6 +103,11 @@ class HazardEngine {
                     state.pendingLevel = null
                     state.pendingCount = 0
                 }
+            } else {
+                // Leaving the region or losing confirmation breaks escalation evidence.
+                // Do not consume the initial alert or forget an already-alerted level.
+                state.pendingLevel = null
+                state.pendingCount = 0
             }
 
             if (shouldAlert) {

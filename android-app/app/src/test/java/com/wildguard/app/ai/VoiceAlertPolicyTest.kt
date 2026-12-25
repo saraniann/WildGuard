@@ -27,6 +27,23 @@ class VoiceAlertPolicyTest {
         assertEquals("Tapir", choice?.label)
     }
 
+    @Test fun unidentifiedObjectUsesExactMessageAtEveryLevel() {
+        for (level in HazardLevel.values()) {
+            val choice = VoiceAlertPolicy.select(listOf(
+                encounter("Unidentified object", level, 75)
+            ))
+            assertEquals("Object detected ahead.", choice?.message)
+            assertEquals("Unidentified object", choice?.label)
+            assertEquals(level, choice?.level)
+        }
+    }
+
+    @Test fun unidentifiedObjectWithoutAlertEligibilityIsSilent() {
+        assertNull(VoiceAlertPolicy.select(listOf(
+            encounter("Unidentified object", HazardLevel.HIGH, 90, false)
+        )))
+    }
+
     @Test fun ignoresEncountersThatDoNotRequireAlerts() {
         assertNull(VoiceAlertPolicy.select(listOf(
             encounter("Deer", HazardLevel.HIGH, 90, false)
