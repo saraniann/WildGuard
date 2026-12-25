@@ -30,17 +30,17 @@ class WildGuardDetector(context: Context) : AutoCloseable {
 
     companion object {
         private const val TAG = "WildGuardDetector"
-        internal const val MODEL_NAME = "wildguard-v3.onnx"
+        internal const val MODEL_NAME = "wildguard_v3.onnx"
         private const val INPUT_SIZE = 640
         private const val NUM_CANDIDATES = 8400
         private const val CONFIDENCE_THRESHOLD = 0.40f
-        private const val SPECIFIC_CLASS_THRESHOLD = 0.70f
+        private const val SPECIFIC_CLASS_THRESHOLD = 0.52f
         private const val IOU_THRESHOLD = 0.45f
 
-        private val CLASS_NAMES = listOf(
-            "Cow", "Monkey", "Tapir", "Dog", "Person", "Deer"
+        val CLASS_NAMES = listOf(
+            "Cow", "Monkey", "Tapir", "Dog", "Person",
+            "Deer", "Elephant", "Monitor Lizard", "Cat"
         )
-
         private val NUM_CLASSES = CLASS_NAMES.size
         private val OUTPUT_CHANNELS = 4 + NUM_CLASSES
     }

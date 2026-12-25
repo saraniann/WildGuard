@@ -5,35 +5,34 @@ import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
-import com.wildguard.app.R
 import com.wildguard.app.ai.AssessedEncounter
 import com.wildguard.app.ai.HazardLevel
 import com.wildguard.app.ai.VoiceAlertGate
 import com.wildguard.app.ai.VoiceAlertPolicy
 import java.util.Locale
 
-/** Bundled speech; all playback/focus state is owned by the main thread. */
-class DrivingVoiceAlerts(context: Context) {
+class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val audio = appContext.getSystemService(AudioManager::class.java)
     private val preferences = appContext.getSharedPreferences("wildguard_voice", Context.MODE_PRIVATE)
     private val gate = VoiceAlertGate()
-    private var player: MediaPlayer? = null
+    private var tts: TextToSpeech? = null
     private var activeLevel: HazardLevel? = null
     private var closed = false
-    private var timeout: Runnable? = null
     private var hasFocus = false
     private var focusRequest: AudioFocusRequest? = null
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var generation = 0L
-    private var diagnostic = "Offline clips ready. No speech engine needed."
+    private var diagnostic = "TTS initializing..."
+    private var ttsReady = false
 
     @Volatile
     var enabled: Boolean = preferences.getBoolean("enabled", true)
@@ -57,12 +56,57 @@ class DrivingVoiceAlerts(context: Context) {
         }
     }
 
-    init { preferences.registerOnSharedPreferenceChangeListener(listener) }
+    init {
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        tts = TextToSpeech(appContext, this)
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.US
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {
+                    main.post {
+                        activeLevel = null
+                        releaseFocus()
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    main.post {
+                        activeLevel = null
+                        releaseFocus()
+                    }
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    main.post {
+                        activeLevel = null
+                        releaseFocus()
+                    }
+                }
+            })
+            ttsReady = true
+            report("TTS ready.")
+        } else {
+            report("TTS initialization failed.")
+        }
+    }
 
     private fun setEnabled(value: Boolean) {
         if (enabled == value) return
         enabled = value
-        if (!value) stopPlayback("Voice alerts muted.") else gate.reset()
+        if (!value) {
+            tts?.stop()
+            activeLevel = null
+            releaseFocus()
+            report("Voice alerts muted.")
+        } else {
+            gate.reset()
+        }
     }
 
     fun toggle(): Boolean {
@@ -72,12 +116,11 @@ class DrivingVoiceAlerts(context: Context) {
         return enabled
     }
 
-    /** A test clip is never recorded as a detection and does not change the alert gate. */
     fun testSpeech() {
         if (closed) return
         if (!enabled) { report("Voice alerts are muted."); return }
-        if (player != null) { report("A clip is already playing."); return }
-        play(R.raw.wg_test_voice, HazardLevel.OBSERVATION, true)
+        if (!ttsReady) { report("TTS not ready yet."); return }
+        speakWithChime("Test alert. WildGuard is active.")
     }
 
     fun offer(encounters: List<AssessedEncounter>) {
@@ -87,62 +130,46 @@ class DrivingVoiceAlerts(context: Context) {
             val now = SystemClock.elapsedRealtime()
             if (closed || !enabled || now - offeredAt > 3000L) return@post
             if (!gate.canSpeak(candidate.level, now, activeLevel)) return@post
-            if (player != null) stopPlayback(null)
-            if (play(resourceFor(candidate.label, candidate.level), candidate.level, false)) {
-                gate.markSpoken(candidate.level, now)
-            }
+            if (!ttsReady) { report("TTS not ready."); return@post }
+            activeLevel = candidate.level
+            speakWithChime(candidate.message)
+            gate.markSpoken(candidate.level, now)
         }
     }
 
-    private fun attributes(): AudioAttributes = AudioAttributes.Builder()
-        .setUsage(if (preferences.getBoolean("media_route", true))
-            AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
-
-    private fun play(resource: Int, level: HazardLevel, test: Boolean): Boolean {
-        val manager = audio ?: run { report("Audio service unavailable."); return false }
+    private fun speakWithChime(message: String) {
+        val manager = audio ?: run { report("Audio service unavailable."); return }
         if (preferences.getBoolean("media_route", true) &&
             (manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 || manager.isStreamMute(AudioManager.STREAM_MUSIC))) {
             report("Media volume muted. Raise media volume and retry.")
-            return false
+            return
         }
-        val attrs = attributes()
-        if (!requestFocus(attrs)) { report("Audio focus denied. Try again while app is visible."); return false }
-        return try {
-            val sessionId = manager.generateAudioSessionId().coerceAtLeast(0)
-            val fresh = MediaPlayer.create(appContext, resource, attrs, sessionId)
-                ?: error("MediaPlayer could not open bundled clip")
-            player = fresh
-            activeLevel = level
-            fresh.setOnCompletionListener { completed ->
-                if (player === completed) stopPlayback(if (test) "Clip finished. Did you hear it?" else "Offline clip finished.")
-            }
-            fresh.setOnErrorListener { failed, what, extra ->
-                if (player === failed) stopPlayback("Audio playback error ($what/$extra).")
-                true
-            }
-            fresh.setVolume(1f, 1f)
-            fresh.start()
-            report(if (test) "Playing bundled test clip…" else "Playing offline alert…")
-            timeout = Runnable { if (player === fresh) stopPlayback("Playback timed out.") }.also {
-                main.postDelayed(it, 9000L)
-            }
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Bundled playback failed", e)
-            stopPlayback("Offline clip failed to play (${e.javaClass.simpleName}).")
-            false
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(if (preferences.getBoolean("media_route", true))
+                AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        if (!requestFocus(attrs)) {
+            report("Audio focus denied. Try again while app is visible.")
+            return
         }
+
+        // Speak immediately without postDelayed delay
+        tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "wg-alert")
+        report("Speaking: $message")
     }
 
-    @Suppress("DEPRECATION")
     private fun requestFocus(attrs: AudioAttributes): Boolean {
         val manager = audio ?: return false
         val epoch = ++generation
         val callback = AudioManager.OnAudioFocusChangeListener { change ->
             if (change < 0) main.post {
-                if (epoch == generation && hasFocus) stopPlayback("Audio interrupted by another app.")
+                if (epoch == generation && hasFocus) {
+                    tts?.stop()
+                    report("Audio interrupted by another app.")
+                }
             }
         }
         focusListener = callback
@@ -164,7 +191,6 @@ class DrivingVoiceAlerts(context: Context) {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun releaseFocus() {
         if (!hasFocus) return
         hasFocus = false
@@ -176,48 +202,18 @@ class DrivingVoiceAlerts(context: Context) {
         finally { focusRequest = null; focusListener = null }
     }
 
-    private fun stopPlayback(message: String?) {
-        val old = player
-        player = null
-        activeLevel = null
-        timeout?.let { main.removeCallbacks(it) }
-        timeout = null
-        try { old?.release() }
-        catch (e: Exception) { Log.w(TAG, "Player release failed", e) }
-        finally { releaseFocus() }
-        if (message != null) report(message)
-    }
-
     fun close() {
         if (closed) return
         closed = true
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
-        stopPlayback(null)
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        releaseFocus()
         onDiagnostic = null
-    }
-
-    private fun resourceFor(label: String, level: HazardLevel): Int {
-        val index = when (label.trim().lowercase(Locale.ROOT)) {
-            "cow" -> 0; "monkey" -> 1; "tapir" -> 2; "dog" -> 3
-            "person", "human" -> 4; "deer" -> 5; else -> 6
-        }
-        return when (level) {
-            HazardLevel.OBSERVATION -> OBSERVATION[index]
-            HazardLevel.ELEVATED -> ELEVATED[index]
-            HazardLevel.HIGH -> HIGH[index]
-        }
     }
 
     companion object {
         private const val TAG = "DrivingVoiceAlerts"
-        private val OBSERVATION = intArrayOf(R.raw.wg_observation_cow, R.raw.wg_observation_monkey,
-            R.raw.wg_observation_tapir, R.raw.wg_observation_dog, R.raw.wg_observation_person,
-            R.raw.wg_observation_deer, R.raw.wg_observation_unknown)
-        private val ELEVATED = intArrayOf(R.raw.wg_elevated_cow, R.raw.wg_elevated_monkey,
-            R.raw.wg_elevated_tapir, R.raw.wg_elevated_dog, R.raw.wg_elevated_person,
-            R.raw.wg_elevated_deer, R.raw.wg_elevated_unknown)
-        private val HIGH = intArrayOf(R.raw.wg_high_cow, R.raw.wg_high_monkey,
-            R.raw.wg_high_tapir, R.raw.wg_high_dog, R.raw.wg_high_person,
-            R.raw.wg_high_deer, R.raw.wg_high_unknown)
     }
 }

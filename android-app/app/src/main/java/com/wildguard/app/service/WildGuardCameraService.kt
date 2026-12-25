@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -48,6 +49,10 @@ class WildGuardCameraService : LifecycleService() {
             private set
 
         private const val TAG = "WildGuardCameraService"
+
+        private const val AUTO_ZOOM_RATIO = 2.0f
+        private const val AUTO_ZOOM_HOLD_MS = 2500L
+        private const val AUTO_ZOOM_COOLDOWN_MS = 6000L
 
         const val ACTION_START =
             "com.wildguard.app.action.START_MONITORING"
@@ -104,6 +109,12 @@ class WildGuardCameraService : LifecycleService() {
     }
 
     private val processing = AtomicBoolean(false)
+    private var camera: Camera? = null
+    @Volatile private var isZoomed = false
+    private var lastZoomTime = 0L
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var zoomRevertRunnable: Runnable? = null
+
     private val tracker = AnimalTracker()
     private val hazardEngine = HazardEngine()
     @Volatile private var voiceAlerts: DrivingVoiceAlerts? = null
@@ -274,7 +285,7 @@ class WildGuardCameraService : LifecycleService() {
                     analyzeFrame(imageProxy)
                 }
 
-                cameraProvider?.bindToLifecycle(
+                camera = cameraProvider?.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     analysis
@@ -323,8 +334,15 @@ class WildGuardCameraService : LifecycleService() {
             frameTime = SystemClock.elapsedRealtime()
             firstFrame = true
             frameError = false
-            // Empty frames must reach both tracker and hazard engine.
+
             val now = SystemClock.elapsedRealtime()
+
+            // Automatically zoom camera to identify detected object in driving mode, then revert back
+            if (results.isNotEmpty() && !isZoomed && (now - lastZoomTime > AUTO_ZOOM_COOLDOWN_MS)) {
+                triggerAutoZoom(now)
+            }
+
+            // Empty frames must reach both tracker and hazard engine.
             val observations = tracker.update(results, bitmap.width, bitmap.height, now)
             val alerts = hazardEngine.update(observations, bitmap.width, bitmap.height, now)
                 .filter { it.shouldAlert }
@@ -353,6 +371,40 @@ class WildGuardCameraService : LifecycleService() {
             bitmap?.recycle()
             imageProxy.close()
             processing.set(false)
+        }
+    }
+
+    private fun triggerAutoZoom(now: Long) {
+        isZoomed = true
+        lastZoomTime = now
+        mainHandler.post {
+            try {
+                val activeCamera = camera ?: return@post
+                val zoomState = activeCamera.cameraInfo.zoomState.value
+                val maxZoom = zoomState?.maxZoomRatio ?: AUTO_ZOOM_RATIO
+                val targetZoom = AUTO_ZOOM_RATIO.coerceIn(1.0f, maxZoom)
+
+                Log.i(TAG, "Object detected in driving mode. Auto-zooming to ${targetZoom}x for identification")
+                activeCamera.cameraControl.setZoomRatio(targetZoom)
+
+                zoomRevertRunnable?.let { mainHandler.removeCallbacks(it) }
+
+                val revertRunnable = Runnable {
+                    try {
+                        Log.i(TAG, "Identification window complete. Reverting camera zoom to 1.0x")
+                        camera?.cameraControl?.setZoomRatio(1.0f)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to revert camera zoom", e)
+                    } finally {
+                        isZoomed = false
+                    }
+                }
+                zoomRevertRunnable = revertRunnable
+                mainHandler.postDelayed(revertRunnable, AUTO_ZOOM_HOLD_MS)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to apply auto-zoom", e)
+                isZoomed = false
+            }
         }
     }
 
@@ -563,6 +615,15 @@ class WildGuardCameraService : LifecycleService() {
 
     private fun stopMonitoring() {
         healthHandler.removeCallbacks(healthCheck)
+        zoomRevertRunnable?.let { mainHandler.removeCallbacks(it) }
+        zoomRevertRunnable = null
+        try {
+            camera?.cameraControl?.setZoomRatio(1.0f)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to reset camera zoom", e)
+        }
+        camera = null
+        isZoomed = false
         sessionOpen = false
         loggingLocation = false
 

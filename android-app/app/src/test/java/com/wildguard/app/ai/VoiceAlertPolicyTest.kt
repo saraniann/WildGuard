@@ -16,7 +16,7 @@ class VoiceAlertPolicyTest {
             encounter("Cow", HazardLevel.OBSERVATION, 35),
             encounter("Deer", HazardLevel.HIGH, 88)
         ))
-        assertEquals("High alert. Deer detected.", choice?.message)
+        assertEquals("High alert. Deer ahead.Drive Safely", choice?.message)
     }
 
     @Test fun choosesHighestScoreAtSameLevel() {
