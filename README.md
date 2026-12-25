@@ -19,3 +19,14 @@ WildGuard/
 Dataset image source
 https://storage.googleapis.com
 https://universe.roboflow.com
+
+Class ID	Class name
+0	        Cow
+1	        Monkey
+2	        Tapir
+3	        Dog
+4	        Person
+5	        Deer
+6	        Elephant
+7	        Monitor Lizard
+8	        Cat
