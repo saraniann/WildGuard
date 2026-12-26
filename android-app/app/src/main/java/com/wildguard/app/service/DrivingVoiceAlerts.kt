@@ -5,12 +5,12 @@ import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.wildguard.app.ai.AssessedEncounter
 import com.wildguard.app.ai.HazardLevel
@@ -25,7 +25,6 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
     private val preferences = appContext.getSharedPreferences("wildguard_voice", Context.MODE_PRIVATE)
     private val gate = VoiceAlertGate()
     private var tts: TextToSpeech? = null
-    private var activeLevel: HazardLevel? = null
     private var closed = false
     private var hasFocus = false
     private var focusRequest: AudioFocusRequest? = null
@@ -64,31 +63,6 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.US
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-
-                override fun onDone(utteranceId: String?) {
-                    main.post {
-                        activeLevel = null
-                        releaseFocus()
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    main.post {
-                        activeLevel = null
-                        releaseFocus()
-                    }
-                }
-
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    main.post {
-                        activeLevel = null
-                        releaseFocus()
-                    }
-                }
-            })
             ttsReady = true
             report("TTS ready.")
         } else {
@@ -101,8 +75,6 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
         enabled = value
         if (!value) {
             tts?.stop()
-            activeLevel = null
-            releaseFocus()
             report("Voice alerts muted.")
         } else {
             gate.reset()
@@ -129,35 +101,39 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
         main.post {
             val now = SystemClock.elapsedRealtime()
             if (closed || !enabled || now - offeredAt > 3000L) return@post
-            if (!gate.canSpeak(candidate.level, now, activeLevel)) return@post
+            if (!gate.canSpeak(candidate.level, now)) return@post
             if (!ttsReady) { report("TTS not ready."); return@post }
-            activeLevel = candidate.level
+
             speakWithChime(candidate.message)
-            gate.markSpoken(candidate.level, now)
+            gate.markSpoken(now)
         }
     }
 
     private fun speakWithChime(message: String) {
         val manager = audio ?: run { report("Audio service unavailable."); return }
-        if (preferences.getBoolean("media_route", true) &&
-            (manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 || manager.isStreamMute(AudioManager.STREAM_MUSIC))) {
-            report("Media volume muted. Raise media volume and retry.")
-            return
-        }
 
+        // Don't hard-block if media is muted; TTS might still route through alarm stream
         val attrs = AudioAttributes.Builder()
-            .setUsage(if (preferences.getBoolean("media_route", true))
-                AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         if (!requestFocus(attrs)) {
-            report("Audio focus denied. Try again while app is visible.")
+            report("Audio focus denied.")
             return
         }
 
-        // Speak immediately without postDelayed delay
-        tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "wg-alert")
+        // 1. Play chime first
+        val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 300)
+
+        // 2. Speak after chime (350ms delay)
+        main.postDelayed({
+            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "wg-alert")
+            tone.release()
+            releaseFocus()
+        }, 350)
+
         report("Speaking: $message")
     }
 
@@ -168,7 +144,7 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
             if (change < 0) main.post {
                 if (epoch == generation && hasFocus) {
                     tts?.stop()
-                    report("Audio interrupted by another app.")
+                    report("Audio interrupted.")
                 }
             }
         }
