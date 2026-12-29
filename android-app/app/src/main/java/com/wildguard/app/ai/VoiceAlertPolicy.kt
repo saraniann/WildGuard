@@ -38,8 +38,8 @@ object VoiceAlertPolicy {
 
         val message = when {
             isUnidentified -> "Object detected ahead."
-            selected.assessment.level == HazardLevel.HIGH -> "High alert. ${detection.label} ahead.Drive Safely"
-            selected.assessment.level == HazardLevel.ELEVATED -> "Caution. ${detection.label} nearby.Stay Aware"
+            selected.assessment.level == HazardLevel.HIGH -> "High alert. ${detection.label} ahead. Drive safely."
+            selected.assessment.level == HazardLevel.ELEVATED -> "Caution. ${detection.label} nearby. Stay aware."
             else -> "${detection.label} detected."
         }
 

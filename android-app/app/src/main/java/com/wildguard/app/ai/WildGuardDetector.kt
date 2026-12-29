@@ -95,6 +95,9 @@ class WildGuardDetector(context: Context) : AutoCloseable {
     internal var activeBackend: String = "CPU"
         private set
 
+    internal val requestedNnapi: Boolean
+        get() = inferenceProfile.nnapi
+
     internal val configuredThreads: Int
         get() = inferenceProfile.threads
 
@@ -296,7 +299,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         }
 
         // Retain compatibility with either normalized or pixel-space boxes.
-        // WildGuard v2 is exported with a fixed 640px input.
+        // WildGuard V3 uses a fixed 640 x 640 input.
         val maxCoordinate = (0 until 4).maxOf { channel ->
             predictions[channel].fold(0f) { largest, value ->
                 if (value.isFinite()) max(largest, kotlin.math.abs(value)) else largest

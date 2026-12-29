@@ -162,7 +162,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 }
                 SoundCheck()
                 Group("Speech check") {
-                    Option("Bundled offline voice", result)
+                    Option("Android Text-to-Speech", result)
                     Option("Play sample", if (voice) "Test only. Possible deer detected." else "Enable Voice alerts in Settings first.") {
                         if (voice) controller.testSpeech() else ctx.notice("Voice alerts are muted.")
                     }
@@ -211,7 +211,19 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 Group("Location & sharing") {
                     Option("Optional location", "During opted-in monitoring the app checks location updates and saves available fixes with encounters, not a route. A fix describes the phone, not the animal.")
                     Option("External apps", "Open in maps shares the selected coordinates with a maps app. Export saves a separate file at the destination you choose. Clearing history does not delete those copies.")
-                    Option("Your controls", "Review access in App permissions and remove records in Detection history. Encounter history is not synced to your account.")
+                    Option(
+                    "Encounter snapshots",
+                    "Optional Driving Mode photos are stored privately on this device. Photos may include people or vehicles. Turning off snapshots prevents future capture but does not delete existing records."
+                )
+                Option(
+                    "Detection feedback",
+                    "Reported detections and suggested corrections are stored locally with their history records. Feedback does not automatically retrain the AI model."
+                )
+                Option(
+                    "Performance data",
+                    "The latest completed monitoring report is stored locally. Performance CSV exports include device and processing information."
+                )
+                Option("Your controls", "Review access in App permissions and remove records in Detection history. Encounter history is not synced to your account.")
                 }
             }
             "Terms of use" -> Group("Prototype use") {
@@ -239,7 +251,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     Option("Project", "Universiti Sains Malaysia · CAT304 · Group 39")
                     Option("Detection model", com.wildguard.app.ai.WildGuardDetector.MODEL_NAME.removeSuffix(".onnx") + " · YOLO11n")
                     Option("Inference", "ONNX Runtime · On-device · Experimental")
-                    Option("Voice playback", "Bundled offline English audio · No speech engine required")
+                    Option("Voice playback", "Android Text-to-Speech. Offline playback depends on installed voice data.")
                     Option("Supported classes", "Cow, monkey, tapir, dog, person and deer")
                 }
             }

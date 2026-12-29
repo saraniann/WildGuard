@@ -35,6 +35,11 @@ class PerformanceMonitor {
     }
 
     private var active = false
+
+    private var benchmarkBackend: String? = null
+    private var benchmarkThreads: Int? = null
+    private var benchmarkNnapi: Boolean? = null
+    private var benchmarkCautious: Boolean? = null
     private var startedAt = 0L
     private var startedWallTime = 0L
 
@@ -73,6 +78,11 @@ class PerformanceMonitor {
         delaySamples = 0L
         maximumDelayMs = 0L
 
+        benchmarkBackend = null
+        benchmarkThreads = null
+        benchmarkNnapi = null
+        benchmarkCautious = null
+
         latencyBuckets.clear()
         active = true
 
@@ -80,8 +90,18 @@ class PerformanceMonitor {
     }
 
     @Synchronized
-    fun recordFrame(durationNs: Long) {
+    fun recordFrame(
+        durationNs: Long,
+        detector: WildGuardDetector? = null
+    ) {
         if (!active || durationNs < 0L) return
+
+        if (frames == 0L && detector != null) {
+            benchmarkBackend = detector.activeBackend
+            benchmarkThreads = detector.configuredThreads
+            benchmarkNnapi = detector.requestedNnapi
+            benchmarkCautious = detector.experimentalConfidence
+        }
 
         frames++
         totalLatencyNs += durationNs
@@ -164,7 +184,7 @@ class PerformanceMonitor {
             val alertsPerHour = totalAlerts * 3600.0 / durationSeconds
 
             val report = JSONObject().apply {
-                put("schemaVersion", 1)
+                put("schemaVersion", 2)
                 put("sessionStart", startedWallTime)
                 put("sessionEnd", System.currentTimeMillis())
 
@@ -196,7 +216,11 @@ class PerformanceMonitor {
                 put("deviceManufacturer", android.os.Build.MANUFACTURER)
                 put("deviceModel", android.os.Build.MODEL)
                 put("androidVersion", android.os.Build.VERSION.RELEASE)
-                put("modelAsset", "wildguard_v3.onnx")
+                put("modelAsset", WildGuardDetector.MODEL_NAME)
+                put("sessionBackend", benchmarkBackend ?: JSONObject.NULL)
+                put("cpuThreads", benchmarkThreads ?: JSONObject.NULL)
+                put("nnapiRequested", benchmarkNnapi ?: JSONObject.NULL)
+                put("cautiousLabels", benchmarkCautious ?: JSONObject.NULL)
             }
 
             context.applicationContext

@@ -201,6 +201,41 @@ internal fun PerformanceDashboard() {
                 )
             }
 
+            BenchmarkSection("Processing configuration") {
+
+                BenchmarkRow(
+                    "Session backend",
+                    if (data.isNull("sessionBackend")) "Not recorded"
+                    else data.optString("sessionBackend")
+                )
+
+                BenchmarkRow(
+                    "CPU threads",
+                    if (data.isNull("cpuThreads")) "Not recorded"
+                    else data.optInt("cpuThreads").toString()
+                )
+
+                BenchmarkRow(
+                    "NNAPI requested",
+                    if (data.isNull("nnapiRequested")) "Not recorded"
+                    else if (data.optBoolean("nnapiRequested")) "Yes"
+                    else "No"
+                )
+
+                BenchmarkRow(
+                    "Cautious labels",
+                    if (data.isNull("cautiousLabels")) "Not recorded"
+                    else if (data.optBoolean("cautiousLabels")) "Enabled"
+                    else "Disabled"
+                )
+
+                Text(
+                    "NNAPI session creation does not guarantee hardware execution.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             BenchmarkSection("Detection performance") {
                 BenchmarkRow(
                     "Average latency",
@@ -422,6 +457,10 @@ private fun buildPerformanceCsv(data: JSONObject): String {
         "deviceModel",
         "androidVersion",
         "modelAsset",
+        "sessionBackend",
+        "cpuThreads",
+        "nnapiRequested",
+        "cautiousLabels",
         "durationSeconds",
         "processedFrames",
         "effectiveFps",

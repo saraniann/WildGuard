@@ -27,6 +27,7 @@ import com.wildguard.app.ai.AnimalTracker
 import com.wildguard.app.ai.AssessedEncounter
 import com.wildguard.app.ai.HazardAssessment
 import com.wildguard.app.ai.HazardEngine
+import com.wildguard.app.ai.SpokenLabelHistory
 import com.wildguard.app.ai.DetectionHistoryStore
 import com.wildguard.app.ai.PerformanceMonitor
 import com.wildguard.app.ai.WildGuardDetector
@@ -127,6 +128,7 @@ class WildGuardCameraService : LifecycleService() {
     private var locationForeground = false
     private var locationActive = false
     private val sessionId = UUID.randomUUID().toString()
+    private val spokenLabelHistory = SpokenLabelHistory()
     private val performanceMonitor = PerformanceMonitor()
 
     @Volatile
@@ -207,6 +209,7 @@ class WildGuardCameraService : LifecycleService() {
                         locationForeground = false
                         startForegroundSafely()
                     }
+                    spokenLabelHistory.reset()
                     performanceMonitor.start()
                     running = true
                     locationActive = locationForeground && locationProvider?.start() == true
@@ -344,7 +347,7 @@ class WildGuardCameraService : LifecycleService() {
 
             if (!running) return
 
-            performanceMonitor.recordFrame(detectionElapsedNs)
+            performanceMonitor.recordFrame(detectionElapsedNs, activeDetector)
 
             frameTime = SystemClock.elapsedRealtime()
             firstFrame = true
@@ -359,6 +362,9 @@ class WildGuardCameraService : LifecycleService() {
 
             // Empty frames must reach both tracker and hazard engine.
             val observations = tracker.update(results, bitmap.width, bitmap.height, now)
+
+            // Record every analysed frame, including empty frames.
+            spokenLabelHistory.update(observations)
             val alerts = hazardEngine.update(observations, bitmap.width, bitmap.height, now)
                 .filter { it.shouldAlert }
             if (alerts.isNotEmpty() && running) {
@@ -550,7 +556,11 @@ class WildGuardCameraService : LifecycleService() {
 
     private fun sendAnimalAlerts(encounters: List<AssessedEncounter>) {
         // Speech does not block notifications, inference, or history logging.
-        if (running) voiceAlerts?.offer(encounters)
+        if (running) {
+            voiceAlerts?.offer(
+                spokenLabelHistory.forSpeech(encounters)
+            )
+        }
         for (encounter in encounters) {
             if (!running) return
             if (!encounter.shouldAlert) continue
