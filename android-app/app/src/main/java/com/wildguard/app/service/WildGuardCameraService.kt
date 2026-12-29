@@ -82,6 +82,10 @@ class WildGuardCameraService : LifecycleService() {
     private var detector: WildGuardDetector? = null
     private var cameraExecutor: ExecutorService? = null
 
+    // Optional encounter evidence, separate from camera inference.
+    private val snapshotExecutor = Executors.newSingleThreadExecutor()
+    private val snapshotSlots = java.util.concurrent.Semaphore(2)
+
     // Refresh only on status transitions, not on every camera frame.
     private val healthHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var lastHealth = ""
@@ -359,6 +363,23 @@ class WildGuardCameraService : LifecycleService() {
                     Log.e(TAG, "Unable to record tracked encounter", e)
                 }
                 sendAnimalAlerts(alerts)
+
+                // Dispatch alerts before preparing optional evidence.
+                if (running) {
+                    try {
+                        if (DetectionHistoryStore.snapshotsEnabled(applicationContext)) {
+                            val encounterIds = alerts.map {
+                                "$sessionId:${it.observation.trackId}"
+                            }.distinct()
+
+                            saveEncounterSnapshots(bitmap, encounterIds)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Snapshot preparation skipped", e)
+                    } catch (e: OutOfMemoryError) {
+                        Log.w(TAG, "Insufficient memory for snapshot")
+                    }
+                }
             }
 
         } catch (e: Exception) {
@@ -371,6 +392,104 @@ class WildGuardCameraService : LifecycleService() {
             bitmap?.recycle()
             imageProxy.close()
             processing.set(false)
+        }
+    }
+
+
+    private fun saveEncounterSnapshots(
+        frame: Bitmap,
+        encounterIds: List<String>
+    ) {
+        if (!running || frame.isRecycled || encounterIds.isEmpty()) return
+
+        val app = applicationContext
+
+        val pending = encounterIds.filter {
+            DetectionHistoryStore.needsSnapshot(app, it)
+        }
+
+        if (pending.isEmpty()) return
+
+        // Bound memory usage during closely spaced alerts.
+        if (!snapshotSlots.tryAcquire()) {
+            Log.d(TAG, "Snapshot skipped: worker busy")
+            return
+        }
+
+        var ownedBitmap: Bitmap? = null
+        var submitted = false
+
+        try {
+            val longestSide = maxOf(frame.width, frame.height)
+
+            val snapshot = if (longestSide > 960) {
+                val scale = 960f / longestSide
+
+                Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * scale).toInt().coerceAtLeast(1),
+                    (frame.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                frame.copy(Bitmap.Config.ARGB_8888, false) ?: return
+            }
+
+            // Never allow the worker to own the camera's original bitmap.
+            if (snapshot === frame) return
+
+            ownedBitmap = snapshot
+
+            snapshotExecutor.execute {
+                try {
+                    if (DetectionHistoryStore.snapshotsEnabled(app)) {
+                        val jpeg = java.io.ByteArrayOutputStream().use { output ->
+                            if (snapshot.compress(
+                                    Bitmap.CompressFormat.JPEG,
+                                    80,
+                                    output
+                                )
+                            ) {
+                                output.toByteArray()
+                            } else {
+                                null
+                            }
+                        }
+
+                        if (jpeg != null) {
+                            for (encounterId in pending) {
+                                if (!DetectionHistoryStore.snapshotsEnabled(app)) {
+                                    break
+                                }
+
+                                if (DetectionHistoryStore.attachSnapshot(
+                                        app,
+                                        encounterId,
+                                        jpeg
+                                    )
+                                ) {
+                                    Log.i(TAG, "Encounter snapshot saved")
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to save encounter snapshot", e)
+                } catch (e: OutOfMemoryError) {
+                    Log.w(TAG, "Insufficient memory for JPEG encoding")
+                } finally {
+                    snapshot.recycle()
+                    snapshotSlots.release()
+                }
+            }
+
+            submitted = true
+
+        } finally {
+            if (!submitted) {
+                ownedBitmap?.recycle()
+                snapshotSlots.release()
+            }
         }
     }
 
@@ -654,6 +773,7 @@ class WildGuardCameraService : LifecycleService() {
         detector?.close()
         detector = null
 
+        snapshotExecutor.shutdown()
         cameraExecutor?.shutdown()
         cameraExecutor = null
 
@@ -686,6 +806,7 @@ class WildGuardCameraService : LifecycleService() {
         detector?.close()
         detector = null
 
+        snapshotExecutor.shutdown()
         cameraExecutor?.shutdownNow()
 
         sessionOpen = false

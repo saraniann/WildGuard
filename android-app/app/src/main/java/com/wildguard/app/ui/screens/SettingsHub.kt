@@ -321,14 +321,31 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val animals = setOf("cow","dog","monkey","deer","tapir","unidentified animal")
+    val animals = setOf(
+        "cow", "dog", "monkey", "deer", "tapir",
+        "elephant", "monitor lizard", "monitor_lizard",
+        "cat", "unidentified animal"
+    )
     fun category(label: String) = when (label.trim().lowercase()) {
         in animals -> "Animals"
         "person", "human" -> "People"
         else -> "Other"
     }
-    val results = rows.filter { (filter == "All" || category(it.label) == filter) &&
-        it.label.contains(query.trim(), ignoreCase = true) }
+    val results = rows.filter { entry ->
+        val matchesFilter = when (filter) {
+            "All" -> true
+            "Reported" -> entry.feedbackReason != null
+            "With photo" -> entry.snapshotFile != null
+            else -> category(entry.label) == filter
+        }
+
+        val search = query.trim()
+        matchesFilter && (
+            entry.label.replace("_", " ").contains(search, true) ||
+            entry.correctedLabel?.contains(search, true) == true ||
+            entry.feedbackReason?.contains(search, true) == true
+        )
+    }
     val date = remember { java.text.SimpleDateFormat("d MMM yyyy · h:mm a", java.util.Locale.getDefault()) }
     androidx.compose.foundation.lazy.LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -339,9 +356,21 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
             Text("History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text("${rows.size} records · ${rows.count { category(it.label) == "Animals" }} animal-labelled records",
                 style = MaterialTheme.typography.bodyMedium)
-            val namedAnimals = setOf("cow", "monkey", "tapir", "dog", "deer")
+            Spacer(Modifier.height(12.dp))
+
+            EncounterEvidencePanel(
+                photoCount = rows.count { it.snapshotFile != null },
+                reportedCount = rows.count { it.feedbackReason != null }
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            val namedAnimals = setOf(
+                "cow", "monkey", "tapir", "dog", "deer",
+                "elephant", "monitor lizard", "monitor_lizard", "cat"
+            )
             val animalCounts = rows.filter { it.label.trim().lowercase() in namedAnimals }
-                .groupingBy { it.label.trim().lowercase() }.eachCount().entries
+                .groupingBy { it.label.trim().lowercase().replace("_", " ") }.eachCount().entries
                 .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             if (animalCounts.isNotEmpty()) {
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -369,13 +398,13 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
             OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                 label = { Text("Search detections") }, modifier = Modifier.fillMaxWidth())
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (name in listOf("All","Animals","People","Other")) {
+                for (name in listOf("All", "Animals", "People", "Other", "Reported", "With photo")) {
                     FilterChip(selected = filter == name, onClick = { filter = name }, label = { Text(name) })
                 }
             }
         }
         if (results.isEmpty()) item { Text(if (rows.isEmpty()) "No detections saved yet." else "No matching records.") }
-        items(results.size) { i ->
+        items(results.size, key = { index -> results[index].id }) { i ->
             val entry = results[i]
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -385,6 +414,13 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
                     if (entry.hazardLevel != null && entry.hazardScore != null)
                         Text("Visual attention: ${entry.hazardLevel} · ${entry.hazardScore}/100")
                     EncounterLocationDetails(entry)
+
+                    EncounterEvidence(
+                        entry = entry,
+                        onChanged = {
+                            rows = DetectionHistoryStore.load(ctx)
+                        }
+                    )
                     TextButton(onClick = { deleteId = entry.id }) {
                         Text("Delete record", color = MaterialTheme.colorScheme.error)
                     }
@@ -395,7 +431,7 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
     if (clear || deleteId != null) AlertDialog(
         onDismissRequest = { clear = false; deleteId = null },
         title = { Text(if (clear) "Clear all history?" else "Delete this record?") },
-        text = { Text(if (clear) "All records, including those hidden by filters, and their locations will be removed. Exported files remain." else "The record and its saved location will be removed. This cannot be undone.") },
+        text = { Text(if (clear) "All records, including hidden records, saved photos, feedback and locations will be removed. Exported files remain." else "This record, its saved photo, feedback and location will be removed. This cannot be undone.") },
         confirmButton = { TextButton(onClick = {
             if (clear) DetectionHistoryStore.clear(ctx)
             else deleteId?.let { if (!DetectionHistoryStore.removeOne(ctx, it)) ctx.notice("Record changed or ID is not unique. Nothing deleted.") }
