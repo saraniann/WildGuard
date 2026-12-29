@@ -123,6 +123,12 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                         "Detection speed, alert timing and CSV export"
                     ) { page = "Performance analytics" }
                 }
+                Group("AI configuration") {
+                    Option(
+                        "Detection settings",
+                        "Processing mode and experimental classification controls"
+                    ) { page = "Detection settings" }
+                }
                 Group("Appearance") {
                     Option("Dark mode", checked = dark) { setDark(!dark) }
                 }
@@ -143,6 +149,9 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
             }
             "Performance analytics" -> {
                 PerformanceDashboard()
+            }
+            "Detection settings" -> {
+                InferenceSettings()
             }
             "Test voice" -> {
                 var result by remember { mutableStateOf("Offline clips ready. No speech engine needed.") }
