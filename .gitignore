@@ -35,3 +35,6 @@ local.properties
 Thumbs.db
 
 android-app/.kotlin/
+
+# WildGuard deployed nine-class model
+!/android-app/app/src/main/assets/wildguard_v3.onnx
