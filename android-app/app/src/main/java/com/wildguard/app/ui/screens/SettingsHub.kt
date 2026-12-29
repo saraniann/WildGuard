@@ -117,6 +117,18 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     HorizontalDivider()
                     Option("Notification sound & vibration", "Manage in Android") { channel() }
                 }
+                Group("System performance") {
+                    Option(
+                        "Performance analytics",
+                        "Detection speed, alert timing and CSV export"
+                    ) { page = "Performance analytics" }
+                }
+                Group("AI configuration") {
+                    Option(
+                        "Detection settings",
+                        "Processing mode and experimental classification controls"
+                    ) { page = "Detection settings" }
+                }
                 Group("Appearance") {
                     Option("Dark mode", checked = dark) { setDark(!dark) }
                 }
@@ -135,6 +147,12 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     Option("About WildGuard") { page = "About WildGuard" }
                 }
             }
+            "Performance analytics" -> {
+                PerformanceDashboard()
+            }
+            "Detection settings" -> {
+                InferenceSettings()
+            }
             "Test voice" -> {
                 var result by remember { mutableStateOf("Offline clips ready. No speech engine needed.") }
                 val controller = remember(ctx) { DrivingVoiceAlerts(ctx) }
@@ -144,7 +162,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 }
                 SoundCheck()
                 Group("Speech check") {
-                    Option("Bundled offline voice", result)
+                    Option("Android Text-to-Speech", result)
                     Option("Play sample", if (voice) "Test only. Possible deer detected." else "Enable Voice alerts in Settings first.") {
                         if (voice) controller.testSpeech() else ctx.notice("Voice alerts are muted.")
                     }
@@ -193,7 +211,19 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                 Group("Location & sharing") {
                     Option("Optional location", "During opted-in monitoring the app checks location updates and saves available fixes with encounters, not a route. A fix describes the phone, not the animal.")
                     Option("External apps", "Open in maps shares the selected coordinates with a maps app. Export saves a separate file at the destination you choose. Clearing history does not delete those copies.")
-                    Option("Your controls", "Review access in App permissions and remove records in Detection history. Encounter history is not synced to your account.")
+                    Option(
+                    "Encounter snapshots",
+                    "Optional Driving Mode photos are stored privately on this device. Photos may include people or vehicles. Turning off snapshots prevents future capture but does not delete existing records."
+                )
+                Option(
+                    "Detection feedback",
+                    "Reported detections and suggested corrections are stored locally with their history records. Feedback does not automatically retrain the AI model."
+                )
+                Option(
+                    "Performance data",
+                    "The latest completed monitoring report is stored locally. Performance CSV exports include device and processing information."
+                )
+                Option("Your controls", "Review access in App permissions and remove records in Detection history. Encounter history is not synced to your account.")
                 }
             }
             "Terms of use" -> Group("Prototype use") {
@@ -221,7 +251,7 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     Option("Project", "Universiti Sains Malaysia · CAT304 · Group 39")
                     Option("Detection model", com.wildguard.app.ai.WildGuardDetector.MODEL_NAME.removeSuffix(".onnx") + " · YOLO11n")
                     Option("Inference", "ONNX Runtime · On-device · Experimental")
-                    Option("Voice playback", "Bundled offline English audio · No speech engine required")
+                    Option("Voice playback", "Android Text-to-Speech. Offline playback depends on installed voice data.")
                     Option("Supported classes", "Cow, monkey, tapir, dog, person and deer")
                 }
             }
@@ -321,14 +351,31 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val animals = setOf("cow","dog","monkey","deer","tapir","unidentified animal")
+    val animals = setOf(
+        "cow", "dog", "monkey", "deer", "tapir",
+        "elephant", "monitor lizard", "monitor_lizard",
+        "cat", "unidentified animal"
+    )
     fun category(label: String) = when (label.trim().lowercase()) {
         in animals -> "Animals"
         "person", "human" -> "People"
         else -> "Other"
     }
-    val results = rows.filter { (filter == "All" || category(it.label) == filter) &&
-        it.label.contains(query.trim(), ignoreCase = true) }
+    val results = rows.filter { entry ->
+        val matchesFilter = when (filter) {
+            "All" -> true
+            "Reported" -> entry.feedbackReason != null
+            "With photo" -> entry.snapshotFile != null
+            else -> category(entry.label) == filter
+        }
+
+        val search = query.trim()
+        matchesFilter && (
+            entry.label.replace("_", " ").contains(search, true) ||
+            entry.correctedLabel?.contains(search, true) == true ||
+            entry.feedbackReason?.contains(search, true) == true
+        )
+    }
     val date = remember { java.text.SimpleDateFormat("d MMM yyyy · h:mm a", java.util.Locale.getDefault()) }
     androidx.compose.foundation.lazy.LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -339,9 +386,21 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
             Text("History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text("${rows.size} records · ${rows.count { category(it.label) == "Animals" }} animal-labelled records",
                 style = MaterialTheme.typography.bodyMedium)
-            val namedAnimals = setOf("cow", "monkey", "tapir", "dog", "deer")
+            Spacer(Modifier.height(12.dp))
+
+            EncounterEvidencePanel(
+                photoCount = rows.count { it.snapshotFile != null },
+                reportedCount = rows.count { it.feedbackReason != null }
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            val namedAnimals = setOf(
+                "cow", "monkey", "tapir", "dog", "deer",
+                "elephant", "monitor lizard", "monitor_lizard", "cat"
+            )
             val animalCounts = rows.filter { it.label.trim().lowercase() in namedAnimals }
-                .groupingBy { it.label.trim().lowercase() }.eachCount().entries
+                .groupingBy { it.label.trim().lowercase().replace("_", " ") }.eachCount().entries
                 .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             if (animalCounts.isNotEmpty()) {
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -369,13 +428,13 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
             OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                 label = { Text("Search detections") }, modifier = Modifier.fillMaxWidth())
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (name in listOf("All","Animals","People","Other")) {
+                for (name in listOf("All", "Animals", "People", "Other", "Reported", "With photo")) {
                     FilterChip(selected = filter == name, onClick = { filter = name }, label = { Text(name) })
                 }
             }
         }
         if (results.isEmpty()) item { Text(if (rows.isEmpty()) "No detections saved yet." else "No matching records.") }
-        items(results.size) { i ->
+        items(results.size, key = { index -> results[index].id }) { i ->
             val entry = results[i]
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -385,6 +444,13 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
                     if (entry.hazardLevel != null && entry.hazardScore != null)
                         Text("Visual attention: ${entry.hazardLevel} · ${entry.hazardScore}/100")
                     EncounterLocationDetails(entry)
+
+                    EncounterEvidence(
+                        entry = entry,
+                        onChanged = {
+                            rows = DetectionHistoryStore.load(ctx)
+                        }
+                    )
                     TextButton(onClick = { deleteId = entry.id }) {
                         Text("Delete record", color = MaterialTheme.colorScheme.error)
                     }
@@ -395,7 +461,7 @@ internal fun EncounterLog(modifier: Modifier = Modifier) {
     if (clear || deleteId != null) AlertDialog(
         onDismissRequest = { clear = false; deleteId = null },
         title = { Text(if (clear) "Clear all history?" else "Delete this record?") },
-        text = { Text(if (clear) "All records, including those hidden by filters, and their locations will be removed. Exported files remain." else "The record and its saved location will be removed. This cannot be undone.") },
+        text = { Text(if (clear) "All records, including hidden records, saved photos, feedback and locations will be removed. Exported files remain." else "This record, its saved photo, feedback and location will be removed. This cannot be undone.") },
         confirmButton = { TextButton(onClick = {
             if (clear) DetectionHistoryStore.clear(ctx)
             else deleteId?.let { if (!DetectionHistoryStore.removeOne(ctx, it)) ctx.notice("Record changed or ID is not unique. Nothing deleted.") }

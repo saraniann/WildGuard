@@ -344,7 +344,11 @@ private fun PhotoReview(uri: Uri) {
             }
             preview = result.first
             boxes = result.second
-            val summary = if (boxes.isEmpty()) "No supported detections" else "${boxes.size} detections"
+            val summary = when (boxes.size) {
+                0 -> "No supported detections"
+                1 -> "1 detection"
+                else -> "${boxes.size} detections"
+            }
             status = "$summary · ${SystemClock.elapsedRealtime() - start} ms"
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { status = "Could not analyse this photo. Try another file or check the model." }

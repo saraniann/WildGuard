@@ -131,34 +131,74 @@ class DrivingVoiceAlerts(context: Context) : TextToSpeech.OnInitListener {
             if (closed || !enabled || now - offeredAt > 3000L) return@post
             if (!gate.canSpeak(candidate.level, now, activeLevel)) return@post
             if (!ttsReady) { report("TTS not ready."); return@post }
-            activeLevel = candidate.level
-            speakWithChime(candidate.message)
-            gate.markSpoken(candidate.level, now)
+            if (speakWithChime(candidate.message)) {
+                activeLevel = candidate.level
+                gate.markSpoken(candidate.level, now)
+            }
         }
     }
 
-    private fun speakWithChime(message: String) {
-        val manager = audio ?: run { report("Audio service unavailable."); return }
-        if (preferences.getBoolean("media_route", true) &&
-            (manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 || manager.isStreamMute(AudioManager.STREAM_MUSIC))) {
+    private fun speakWithChime(message: String): Boolean {
+
+        val manager = audio ?: run {
+            report("Audio service unavailable.")
+            return false
+        }
+
+        val engine = tts ?: run {
+            report("Speech engine unavailable.")
+            return false
+        }
+
+        val mediaRoute = preferences.getBoolean(
+            "media_route", true
+        )
+
+        if (mediaRoute &&
+            (manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 ||
+                manager.isStreamMute(AudioManager.STREAM_MUSIC))
+        ) {
             report("Media volume muted. Raise media volume and retry.")
-            return
+            return false
         }
 
         val attrs = AudioAttributes.Builder()
-            .setUsage(if (preferences.getBoolean("media_route", true))
-                AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setUsage(
+                if (mediaRoute) AudioAttributes.USAGE_MEDIA
+                else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+            )
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         if (!requestFocus(attrs)) {
             report("Audio focus denied. Try again while app is visible.")
-            return
+            return false
         }
 
-        // Speak immediately without postDelayed delay
-        tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "wg-alert")
-        report("Speaking: $message")
+        return try {
+            val result = engine.speak(
+                message,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "wg-alert"
+            )
+
+            if (result == TextToSpeech.SUCCESS) {
+                report("Speech queued: $message")
+                true
+            } else {
+                activeLevel = null
+                releaseFocus()
+                report("Unable to queue speech.")
+                false
+            }
+        } catch (e: Exception) {
+            activeLevel = null
+            releaseFocus()
+            Log.w(TAG, "Speech request failed", e)
+            report("Speech request failed.")
+            false
+        }
     }
 
     private fun requestFocus(attrs: AudioAttributes): Boolean {

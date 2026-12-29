@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
 
 data class DetectionHistoryEntry(
     val id: Long,
@@ -13,7 +16,11 @@ data class DetectionHistoryEntry(
     val encounterId: String? = null,
     val hazardScore: Int? = null,
     val hazardLevel: String? = null,
-    val location: EncounterLocation? = null
+    val location: EncounterLocation? = null,
+    val snapshotFile: String? = null,
+    val feedbackReason: String? = null,
+    val correctedLabel: String? = null,
+    val feedbackTimestamp: Long? = null
 )
 
 object DetectionHistoryStore {
@@ -21,6 +28,14 @@ object DetectionHistoryStore {
     private const val PREFS = "wildguard_history"
     private const val KEY_ENTRIES = "detections"
     private const val MAX_ENTRIES = 100
+    private const val KEY_SNAPSHOTS = "snapshots_enabled"
+    private const val SNAPSHOT_DIR = "encounter_snapshots"
+
+    private val cleanupExecutor =
+        Executors.newSingleThreadExecutor()
+
+    private val snapshotPattern =
+        Regex("wg_[a-f0-9-]{36}[.]jpg")
     private const val UNTRACKED_COOLDOWN = 10000L
 
     private val lastRecorded = mutableMapOf<String, Long>()
@@ -79,13 +94,25 @@ object DetectionHistoryStore {
 
     private fun save(context: Context, entries: List<DetectionHistoryEntry>) {
         val array = JSONArray()
-        entries.sortedWith(compareByDescending<DetectionHistoryEntry> { it.timestamp }
-            .thenByDescending { it.id }).take(MAX_ENTRIES).forEach { entry ->
+        val sorted = entries.sortedWith(
+            compareByDescending<DetectionHistoryEntry> { it.timestamp }
+                .thenByDescending { it.id }
+        )
+
+        val retained = sorted.take(MAX_ENTRIES)
+
+        retained.forEach { entry ->
             array.put(JSONObject().apply {
                 put("id", entry.id)
                 put("label", entry.label)
                 put("confidence", entry.confidence.toDouble())
                 put("timestamp", entry.timestamp)
+                entry.snapshotFile?.let { put("snapshotFile", it) }
+                entry.feedbackReason?.let { put("feedbackReason", it) }
+                entry.correctedLabel?.let { put("correctedLabel", it) }
+                entry.feedbackTimestamp?.let {
+                    put("feedbackTimestamp", it)
+                }
                 entry.encounterId?.let { put("encounterId", it) }
                 entry.hazardScore?.let { put("hazardScore", it) }
                 entry.hazardLevel?.let { put("hazardLevel", it) }
@@ -102,6 +129,10 @@ object DetectionHistoryStore {
         }
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_ENTRIES, array.toString()).apply()
+
+        sorted.drop(MAX_ENTRIES).forEach { old ->
+            deleteSnapshot(context, old.snapshotFile)
+        }
     }
 
     @Synchronized
@@ -133,7 +164,15 @@ object DetectionHistoryStore {
                                     it.fixAgeMillis in 0L..LocationFixPolicy.MAX_AGE_MILLIS
                             }
                         }.getOrNull()
-                    }
+                    },
+                    item.optString("snapshotFile", "")
+                        .takeIf { snapshotPattern.matches(it) },
+                    item.optString("feedbackReason", "")
+                        .takeIf { it.isNotBlank() },
+                    item.optString("correctedLabel", "")
+                        .takeIf { it.isNotBlank() },
+                    item.optLong("feedbackTimestamp", 0L)
+                        .takeIf { it > 0L }
                 )
             }.sortedWith(compareByDescending<DetectionHistoryEntry> { it.timestamp }.thenByDescending { it.id })
         } catch (e: Exception) {
@@ -145,14 +184,226 @@ object DetectionHistoryStore {
     fun removeOne(context: Context, recordId: Long): Boolean {
         val entries = load(context)
         if (entries.count { it.id == recordId } != 1) return false
+        val removed = entries.first { it.id == recordId }
         save(context, entries.filterNot { it.id == recordId })
+        deleteSnapshot(context, removed.snapshotFile)
         return true
     }
 
     @Synchronized
     fun clear(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val entries = load(context)
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY_ENTRIES).apply()
+
+        entries.forEach {
+            deleteSnapshot(context, it.snapshotFile)
+        }
+
         lastRecorded.clear()
+    }
+
+    // Snapshot privacy preference: explicit opt-in.
+    @Synchronized
+    fun snapshotsEnabled(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SNAPSHOTS, false)
+    }
+
+    @Synchronized
+    fun setSnapshotsEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SNAPSHOTS, enabled)
+            .apply()
+    }
+
+    private fun snapshotDirectory(context: Context): File {
+        return File(
+            context.applicationContext.noBackupFilesDir,
+            SNAPSHOT_DIR
+        )
+    }
+
+    fun snapshotPath(
+        context: Context,
+        name: String?
+    ): File? {
+        if (name == null || !snapshotPattern.matches(name)) {
+            return null
+        }
+
+        return File(snapshotDirectory(context), name)
+    }
+
+    private fun deleteSnapshot(
+        context: Context,
+        name: String?
+    ) {
+        if (name == null || !snapshotPattern.matches(name)) return
+
+        val app = context.applicationContext
+
+        cleanupExecutor.execute {
+            runCatching {
+                snapshotPath(app, name)?.delete()
+            }
+        }
+    }
+
+    @Synchronized
+    fun needsSnapshot(
+        context: Context,
+        encounterId: String
+    ): Boolean {
+        if (!snapshotsEnabled(context)) return false
+
+        return load(context).any {
+            it.encounterId == encounterId &&
+                it.snapshotFile == null
+        }
+    }
+
+    // Call only from a background worker with encoded JPEG bytes.
+    fun attachSnapshot(
+        context: Context,
+        encounterId: String,
+        jpeg: ByteArray
+    ): Boolean {
+
+        if (jpeg.isEmpty() || jpeg.size > 2_000_000) return false
+
+        val app = context.applicationContext
+
+        if (!needsSnapshot(app, encounterId)) return false
+
+        val name = "wg_${UUID.randomUUID()}.jpg"
+        val target = snapshotPath(app, name) ?: return false
+
+        return try {
+            val directory = snapshotDirectory(app)
+
+            if (!directory.exists() && !directory.mkdirs()
+                && !directory.isDirectory) {
+                return false
+            }
+
+            target.writeBytes(jpeg)
+
+            val attached = synchronized(this) {
+                val entries = load(app).toMutableList()
+
+                val index = entries.indexOfFirst {
+                    it.encounterId == encounterId
+                }
+
+                if (index < 0 ||
+                    entries[index].snapshotFile != null ||
+                    !snapshotsEnabled(app)) {
+                    false
+                } else {
+                    entries[index] = entries[index].copy(
+                        snapshotFile = name
+                    )
+
+                    save(app, entries)
+                    true
+                }
+            }
+
+            if (!attached) {
+                runCatching { target.delete() }
+            }
+
+            attached
+
+        } catch (e: Exception) {
+            runCatching { target.delete() }
+            false
+        }
+    }
+
+    // Preserve the original detection and store user feedback separately.
+    @Synchronized
+    fun markIncorrect(
+        context: Context,
+        recordId: Long,
+        reason: String,
+        correctedLabel: String? = null
+    ): Boolean {
+
+        val validReasons = setOf(
+            "Wrong category",
+            "No object present",
+            "Duplicate detection",
+            "Other"
+        )
+
+        if (reason !in validReasons) return false
+
+        val categories = setOf(
+            "Cow", "Monkey", "Tapir", "Dog",
+            "Person", "Deer", "Elephant",
+            "Monitor Lizard", "Cat"
+        )
+
+        val correction = correctedLabel
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        if (correction != null &&
+            (reason != "Wrong category" ||
+             correction !in categories)) {
+            return false
+        }
+
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == recordId }
+
+        if (index < 0) return false
+
+        if (correction != null &&
+            correction.equals(entries[index].label, ignoreCase = true)) {
+            return false
+        }
+
+        entries[index] = entries[index].copy(
+            feedbackReason = reason,
+            correctedLabel = correction,
+            feedbackTimestamp = System.currentTimeMillis()
+        )
+
+        save(context, entries)
+        return true
+    }
+
+    @Synchronized
+    fun undoFeedback(
+        context: Context,
+        recordId: Long
+    ): Boolean {
+
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == recordId }
+
+        if (index < 0) return false
+
+        entries[index] = entries[index].copy(
+            feedbackReason = null,
+            correctedLabel = null,
+            feedbackTimestamp = null
+        )
+
+        save(context, entries)
+        return true
+    }
+
+    fun incorrectCount(context: Context): Int {
+        return load(context).count {
+            it.feedbackReason != null
+        }
     }
 }

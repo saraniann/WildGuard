@@ -45,8 +45,64 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         private val OUTPUT_CHANNELS = 4 + NUM_CLASSES
     }
 
+
+    // Reusable per-detector preprocessing resources.
+    // detect() is synchronized, so concurrent callers cannot
+    // overwrite the same input buffer during inference.
+    private class InferenceWorkspace {
+
+        val pixelCount = INPUT_SIZE * INPUT_SIZE
+
+        val bitmap = Bitmap.createBitmap(
+            INPUT_SIZE,
+            INPUT_SIZE,
+            Bitmap.Config.ARGB_8888
+        )
+
+        val canvas = Canvas(bitmap)
+
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+        val destination = android.graphics.RectF()
+
+        val pixels = IntArray(pixelCount)
+
+        val input = ByteBuffer
+            .allocateDirect(3 * pixelCount * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+
+        val inputShape = longArrayOf(
+            1L,
+            3L,
+            INPUT_SIZE.toLong(),
+            INPUT_SIZE.toLong()
+        )
+
+        // Preserve the original pixel / 255f calculation.
+        val normalized = FloatArray(256) { value ->
+            value / 255f
+        }
+    }
+
+    private var inferenceWorkspace: InferenceWorkspace? = null
+
     private val appContext = context.applicationContext
     private val environment = OrtEnvironment.getEnvironment()
+
+    private val inferenceProfile = InferenceProfile.load(appContext)
+
+    internal var activeBackend: String = "CPU"
+        private set
+
+    internal val requestedNnapi: Boolean
+        get() = inferenceProfile.nnapi
+
+    internal val configuredThreads: Int
+        get() = inferenceProfile.threads
+
+    internal val experimentalConfidence: Boolean
+        get() = inferenceProfile.cautiousLabels
     private val session: OrtSession
     private val inputName: String
 
@@ -60,10 +116,54 @@ class WildGuardDetector(context: Context) : AutoCloseable {
             .open(MODEL_NAME)
             .use { it.readBytes() }
 
-        val createdSession = OrtSession.SessionOptions().use { options ->
-            options.setIntraOpNumThreads(4)
-            environment.createSession(modelBytes, options)
+        fun createConfiguredSession(
+            useNnapi: Boolean
+        ): OrtSession {
+            return OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(inferenceProfile.threads)
+
+                if (useNnapi) {
+                    options.addNnapi()
+                }
+
+                environment.createSession(modelBytes, options)
+            }
         }
+
+        val requestNnapi = inferenceProfile.nnapi &&
+            android.os.Build.VERSION.SDK_INT >= 29
+
+        val createdSession = if (requestNnapi) {
+            try {
+                createConfiguredSession(true).also {
+                    activeBackend = "NNAPI requested"
+                    Log.i(TAG, "NNAPI session created")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "NNAPI unavailable. Using CPU.", e)
+                activeBackend = "CPU fallback"
+                createConfiguredSession(false)
+            } catch (e: LinkageError) {
+                Log.w(TAG, "NNAPI binding unavailable. Using CPU.", e)
+                activeBackend = "CPU fallback"
+                createConfiguredSession(false)
+            }
+        } else {
+            activeBackend = if (inferenceProfile.nnapi) {
+                "CPU fallback"
+            } else {
+                "CPU"
+            }
+
+            createConfiguredSession(false)
+        }
+
+        Log.i(
+            TAG,
+            "Inference configuration: backend=$activeBackend, " +
+                "threads=${inferenceProfile.threads}, " +
+                "cautiousLabels=${inferenceProfile.cautiousLabels}"
+        )
 
         try {
             val modelInputName = createdSession.inputNames.single()
@@ -112,51 +212,69 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         val padX = (INPUT_SIZE - resizedWidth) / 2f
         val padY = (INPUT_SIZE - resizedHeight) / 2f
 
-        val resizedBitmap = Bitmap.createBitmap(
-            INPUT_SIZE,
-            INPUT_SIZE,
-            Bitmap.Config.ARGB_8888
+        val workspace = inferenceWorkspace
+            ?: InferenceWorkspace().also {
+                inferenceWorkspace = it
+            }
+
+        // Preserve the original letterbox geometry and padding.
+        workspace.canvas.drawColor(Color.rgb(114, 114, 114))
+
+        workspace.destination.set(
+            padX,
+            padY,
+            padX + resizedWidth,
+            padY + resizedHeight
         )
 
-        val canvas = Canvas(resizedBitmap)
-        canvas.drawColor(Color.rgb(114, 114, 114))
-
-        canvas.drawBitmap(
+        workspace.canvas.drawBitmap(
             bitmap,
             null,
-            android.graphics.RectF(
-                padX,
-                padY,
-                padX + resizedWidth,
-                padY + resizedHeight
-            ),
-            Paint(Paint.FILTER_BITMAP_FLAG)
+            workspace.destination,
+            workspace.paint
         )
 
-        // FLOAT32 NCHW input
-        val inputBuffer = ByteBuffer
-            .allocateDirect(3 * INPUT_SIZE * INPUT_SIZE * 4)
-            .order(ByteOrder.nativeOrder())
+        val pixels = workspace.pixels
 
-        val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
-
-        resizedBitmap.getPixels(
-            pixels, 0, INPUT_SIZE,
-            0, 0, INPUT_SIZE, INPUT_SIZE
+        workspace.bitmap.getPixels(
+            pixels,
+            0,
+            INPUT_SIZE,
+            0,
+            0,
+            INPUT_SIZE,
+            INPUT_SIZE
         )
 
-        resizedBitmap.recycle()
+        // One pixel traversal, preserving the RGB NCHW layout.
+        val inputBuffer = workspace.input
+        val normalized = workspace.normalized
+        val planeSize = workspace.pixelCount
+        val blueOffset = planeSize * 2
 
-        for (channel in 0 until 3) {
-            for (pixel in pixels) {
-                val value = when (channel) {
-                    0 -> Color.red(pixel)
-                    1 -> Color.green(pixel)
-                    else -> Color.blue(pixel)
-                }
+        inputBuffer.clear()
 
-                inputBuffer.putFloat(value / 255f)
-            }
+        var index = 0
+
+        while (index < planeSize) {
+            val pixel = pixels[index]
+
+            inputBuffer.put(
+                index,
+                normalized[(pixel ushr 16) and 255]
+            )
+
+            inputBuffer.put(
+                planeSize + index,
+                normalized[(pixel ushr 8) and 255]
+            )
+
+            inputBuffer.put(
+                blueOffset + index,
+                normalized[pixel and 255]
+            )
+
+            index++
         }
 
         inputBuffer.rewind()
@@ -165,8 +283,8 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         // The Java API copies the output to JVM arrays; close native resources after reading.
         val predictions = OnnxTensor.createTensor(
             environment,
-            inputBuffer.asFloatBuffer(),
-            longArrayOf(1, 3, INPUT_SIZE.toLong(), INPUT_SIZE.toLong())
+            inputBuffer,
+            workspace.inputShape
         ).use { inputTensor ->
             session.run(mapOf(inputName to inputTensor)).use { result ->
                 val batch = result[0].value as Array<*>
@@ -181,7 +299,7 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         }
 
         // Retain compatibility with either normalized or pixel-space boxes.
-        // WildGuard v2 is exported with a fixed 640px input.
+        // WildGuard V3 uses a fixed 640 x 640 input.
         val maxCoordinate = (0 until 4).maxOf { channel ->
             predictions[channel].fold(0f) { largest, value ->
                 if (value.isFinite()) max(largest, kotlin.math.abs(value)) else largest
@@ -266,9 +384,19 @@ class WildGuardDetector(context: Context) : AutoCloseable {
         // Suppress overlaps before changing the displayed labels.
         // Keep original classId for compatibility with existing callers.
         val results = applyNms(detections).map { detection ->
-            if (detection.confidence >= SPECIFIC_CLASS_THRESHOLD) {
+            val namingThreshold = if (
+                inferenceProfile.cautiousLabels &&
+                detection.label.equals("Person", ignoreCase = true)
+            ) {
+                0.70f
+            } else {
+                SPECIFIC_CLASS_THRESHOLD
+            }
+
+            if (detection.confidence >= namingThreshold) {
                 detection
             } else {
+                // Retain the candidate rather than silently discarding it.
                 detection.copy(label = "Unidentified object")
             }
         }
@@ -359,6 +487,8 @@ class WildGuardDetector(context: Context) : AutoCloseable {
     @Synchronized
     override fun close() {
         if (!closed) {
+            inferenceWorkspace?.bitmap?.recycle()
+            inferenceWorkspace = null
             session.close()
             closed = true
             Log.i(TAG, "YOLO ONNX session released")
