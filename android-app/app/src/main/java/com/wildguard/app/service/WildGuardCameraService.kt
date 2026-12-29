@@ -28,6 +28,7 @@ import com.wildguard.app.ai.AssessedEncounter
 import com.wildguard.app.ai.HazardAssessment
 import com.wildguard.app.ai.HazardEngine
 import com.wildguard.app.ai.DetectionHistoryStore
+import com.wildguard.app.ai.PerformanceMonitor
 import com.wildguard.app.ai.WildGuardDetector
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -126,6 +127,7 @@ class WildGuardCameraService : LifecycleService() {
     private var locationForeground = false
     private var locationActive = false
     private val sessionId = UUID.randomUUID().toString()
+    private val performanceMonitor = PerformanceMonitor()
 
     @Volatile
     private var running = false
@@ -205,6 +207,7 @@ class WildGuardCameraService : LifecycleService() {
                         locationForeground = false
                         startForegroundSafely()
                     }
+                    performanceMonitor.start()
                     running = true
                     locationActive = locationForeground && locationProvider?.start() == true
                     firstFrame = false
@@ -332,8 +335,16 @@ class WildGuardCameraService : LifecycleService() {
             }
 
             val activeDetector = detector ?: return
+            val detectionStartedNs = SystemClock.elapsedRealtimeNanos()
+
             val results = activeDetector.detect(bitmap, recordHistory = false)
+
+            val detectionElapsedNs =
+                SystemClock.elapsedRealtimeNanos() - detectionStartedNs
+
             if (!running) return
+
+            performanceMonitor.recordFrame(detectionElapsedNs)
 
             frameTime = SystemClock.elapsedRealtime()
             firstFrame = true
@@ -362,6 +373,16 @@ class WildGuardCameraService : LifecycleService() {
                 } catch (e: Exception) {
                     Log.e(TAG, "Unable to record tracked encounter", e)
                 }
+                val decisionTime = SystemClock.elapsedRealtime()
+
+                for (alert in alerts) {
+                    performanceMonitor.recordAlert(
+                        firstSeenMillis = alert.observation.firstSeenMillis,
+                        decisionMillis = decisionTime,
+                        escalation = alert.escalation
+                    )
+                }
+
                 sendAnimalAlerts(alerts)
 
                 // Dispatch alerts before preparing optional evidence.
@@ -759,6 +780,7 @@ class WildGuardCameraService : LifecycleService() {
         }
 
         running = false
+        performanceMonitor.finish(applicationContext)
 
         try {
             imageAnalysis?.clearAnalyzer()
@@ -784,6 +806,7 @@ class WildGuardCameraService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        performanceMonitor.finish(applicationContext)
         healthHandler.removeCallbacks(healthCheck)
         getSharedPreferences("wildguard_voice", MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(voicePreferenceListener)

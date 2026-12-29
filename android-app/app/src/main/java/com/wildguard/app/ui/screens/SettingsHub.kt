@@ -117,6 +117,12 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     HorizontalDivider()
                     Option("Notification sound & vibration", "Manage in Android") { channel() }
                 }
+                Group("System performance") {
+                    Option(
+                        "Performance analytics",
+                        "Detection speed, alert timing and CSV export"
+                    ) { page = "Performance analytics" }
+                }
                 Group("Appearance") {
                     Option("Dark mode", checked = dark) { setDark(!dark) }
                 }
@@ -134,6 +140,9 @@ internal fun SettingsHub(dark: Boolean, setDark: (Boolean) -> Unit, modifier: Mo
                     HorizontalDivider()
                     Option("About WildGuard") { page = "About WildGuard" }
                 }
+            }
+            "Performance analytics" -> {
+                PerformanceDashboard()
             }
             "Test voice" -> {
                 var result by remember { mutableStateOf("Offline clips ready. No speech engine needed.") }
